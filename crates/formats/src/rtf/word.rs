@@ -1,6 +1,8 @@
-use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, MAX_OLD_WORDS, RevSt, St};
+use super::state::{CellDef, Dest, FmtRevSt, HeaderFooter, HfPages, ListLevel, MAX_OLD_WORDS, MAX_TABS, RevSt, St};
 use super::styles::{StyleDef, is_char_format_word, is_format_word};
 use super::{Align, Fmt, Reader, VAlign, model};
+use wordcraft_doc::props::{CharProps, TabAlign, TabLeader, TabStop, Underline};
+use wordcraft_doc::section::NumFormat;
 
 impl Reader {
     pub(super) fn word(&mut self, w: &str, p: Option<i32>, starred: bool, first_in_group: bool) {
@@ -49,7 +51,7 @@ impl Reader {
         if self.skip_ignorable_destination(w, starred, first_in_group) {
             return;
         }
-        if self.destination_word(w, p, on, pv) {
+        if self.destination_word(w, p, on, pv) || self.layout_word(w, on, pv) {
             return;
         }
         match w {
@@ -117,7 +119,7 @@ impl Reader {
             "b" => self.st.fmt.bold = on,
             "i" => self.st.fmt.italic = on,
             "ul" | "uld" | "uldash" | "uldashd" | "uldashdd" | "uldb" | "ulth" | "ulw" | "ulwave" | "ulhwave" | "ulldash" | "ulthd" => {
-                self.st.fmt.underline = on
+                self.underline_word(w, on)
             }
             "ulnone" => self.st.fmt.underline = false,
             "strike" | "striked" => self.st.fmt.strike = on,
@@ -275,6 +277,60 @@ impl Reader {
         }
     }
 
+    /// Underline on or off, and its kind when it isn't a single line.
+    fn underline_word(&mut self, word: &str, on: bool) {
+        self.st.fmt.underline = on;
+        let kind = match word {
+            "uld" => Some(Underline::Dotted),
+            "uldash" | "ulldash" => Some(Underline::Dash),
+            "uldashd" => Some(Underline::DotDash),
+            "uldashdd" => Some(Underline::DotDotDash),
+            "uldb" => Some(Underline::Double),
+            "ulth" | "ulthd" => Some(Underline::Thick),
+            "ulw" => Some(Underline::Words),
+            "ulwave" | "ulhwave" => Some(Underline::Wave),
+            _ => None,
+        };
+        if kind.is_some() || self.st.fmt.extra.is_some() {
+            self.extra().underline = kind.filter(|_| on);
+        }
+    }
+
+    /// Tab stops, pagination and shading of a paragraph, and capitals and spacing of its text.
+    /// False when `word` isn't one.
+    fn layout_word(&mut self, word: &str, on: bool, value: i32) -> bool {
+        match word {
+            "tqc" => self.st.tab_align = TabAlign::Center,
+            "tqr" => self.st.tab_align = TabAlign::Right,
+            "tqdec" => self.st.tab_align = TabAlign::Decimal,
+            "tldot" => self.st.tab_leader = TabLeader::Dot,
+            "tlhyph" => self.st.tab_leader = TabLeader::Hyphen,
+            "tlul" | "tlth" => self.st.tab_leader = TabLeader::Underscore,
+            "tlmdot" => self.st.tab_leader = TabLeader::MiddleDot,
+            "tx" => self.tab_stop(self.st.tab_align, value),
+            "tb" => self.tab_stop(TabAlign::Bar, value),
+            "keepn" => self.st.keep_next = on,
+            "keep" => self.st.keep_lines = on,
+            "widctlpar" => self.st.widow_control = Some(true),
+            "nowidctlpar" => self.st.widow_control = Some(false),
+            "contextualspace" => self.st.contextual = on,
+            "cbpat" => self.st.shading = self.colors.get(value.max(0) as usize).copied().flatten(),
+            "caps" => self.extra().caps = on.then_some(true),
+            "scaps" => self.extra().small_caps = on.then_some(true),
+            "expndtw" if value != 0 => self.extra().spacing = Some((value as f32 / 20.0).clamp(-1584.0, 1584.0)),
+            _ => return false,
+        }
+        true
+    }
+
+    fn tab_stop(&mut self, align: TabAlign, twips: i32) {
+        let stop = TabStop { pos: (twips as f32 / 20.0).clamp(-1584.0, 1584.0), align, leader: self.st.tab_leader };
+        if self.st.tabs.len() < MAX_TABS {
+            self.st.tabs.push(stop);
+        }
+        (self.st.tab_align, self.st.tab_leader) = (TabAlign::Left, TabLeader::None);
+    }
+
     fn destination_for_word(&mut self, w: &str) -> Option<Dest> {
         match w {
             "fonttbl" => Some(Dest::FontTbl),
@@ -291,6 +347,8 @@ impl Reader {
             "oldcprops" => Some(Dest::OldProps(false)),
             "oldpprops" => Some(Dest::OldProps(true)),
             "listoverridetable" => Some(Dest::ListOverride),
+            "leveltext" if self.st.dest == Dest::ListTable => Some(Dest::LevelText),
+            "levelnumbers" if self.st.dest == Dest::ListTable => Some(Dest::Skip),
             "fldinst" => Some(Dest::FldInst),
             // Transparent wrapper: read the nested pict without changing the destination.
             "pict" => Some(Dest::Pict),
@@ -379,6 +437,8 @@ impl Reader {
                 self.list_table_word(word, value);
                 true
             }
+            // `\u` is text; the rest (`\leveltemplateid`) is not.
+            Dest::LevelText => !matches!(word, "u" | "uc"),
             Dest::ListOverride => {
                 match word {
                     "listid" => self.ov_list = value,
@@ -444,20 +504,24 @@ impl Reader {
                 self.list_cur.clear();
                 self.list_cur_id = 0;
             }
-            "listlevel" if self.list_cur.len() < 9 => self.list_cur.push(true),
-            "levelnfc" | "levelnfcn" => {
-                if let Some(level) = self.list_cur.last_mut() {
-                    *level = !matches!(value, 23 | 255);
-                }
-            }
+            "listlevel" if self.list_cur.len() < 9 => self.list_cur.push(ListLevel { ordered: true, start: 1, ..Default::default() }),
             "listid" => {
                 self.list_cur_id = value;
                 if self.lists.len() < 4096 {
                     self.lists.insert(value, self.list_cur.clone());
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(level) = self.list_cur.last_mut() {
+                    level_word(level, word, value);
+                }
+            }
         }
+    }
+
+    /// The current run's formatting beyond [`Fmt`]'s own fields, made on first use.
+    fn extra(&mut self) -> &mut CharProps {
+        self.st.fmt.extra.get_or_insert_with(Default::default)
     }
 
     fn picture_word(&mut self, word: &str, value: i32) {
@@ -513,6 +577,37 @@ impl Reader {
 
     fn in_info(&self) -> bool {
         self.info_depth.is_some_and(|d| self.depth() > d)
+    }
+}
+
+/// A word of a `\listlevel`: its number format, start, indents and alignment.
+fn level_word(level: &mut ListLevel, word: &str, value: i32) {
+    match word {
+        "levelnfc" | "levelnfcn" => {
+            level.ordered = !matches!(value, 23 | 255);
+            level.format = match value {
+                1 => NumFormat::UpperRoman,
+                2 => NumFormat::LowerRoman,
+                3 => NumFormat::UpperLetter,
+                4 => NumFormat::LowerLetter,
+                5 => NumFormat::Ordinal,
+                22 => NumFormat::DecimalZero,
+                23 => NumFormat::Bullet,
+                255 => NumFormat::None,
+                _ => NumFormat::Decimal,
+            };
+        }
+        "levelstartat" => level.start = value.clamp(0, 32_767) as u32,
+        "li" | "lin" => level.indent = Some(value),
+        "fi" => level.first = Some(value),
+        "leveljc" | "leveljcn" => {
+            level.align = Some(match value {
+                1 => Align::Center,
+                2 => Align::Right,
+                _ => Align::Left,
+            });
+        }
+        _ => {}
     }
 }
 

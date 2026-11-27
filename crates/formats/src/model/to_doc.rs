@@ -771,6 +771,13 @@ impl<'a> Builder<'a> {
                     let num = match self.lists.get(&id) {
                         Some(num) if id != 0 => *num,
                         _ => {
+                            if id != 0 {
+                                let later = blocks.get(j..).unwrap_or(&[]).iter().filter_map(|b| match b {
+                                    FBlock::Para(q) => q.list.filter(|l| l.list == id),
+                                    _ => None,
+                                });
+                                group.extend(later);
+                            }
                             let num = self.new_list(&group);
                             if id != 0 {
                                 self.lists.insert(id, num);

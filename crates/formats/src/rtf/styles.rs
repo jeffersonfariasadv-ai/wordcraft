@@ -1,6 +1,6 @@
 use super::export::HEAD_SIZES;
-use super::state::St;
-use super::{Fmt, Kind, ListInfo, Para, Reader, model};
+use super::state::{ListLevel, St};
+use super::{Align, Fmt, Kind, ListInfo, Para, Reader, model};
 
 impl Reader {
     pub(super) fn commit_style(&mut self) {
@@ -93,11 +93,56 @@ impl Reader {
         if let Some(ls) = st.ls {
             let list = self.overrides.get(&ls).and_then(|id| self.lists.get(id));
             let lv = st.ilvl.min(8);
-            let ordered = list.and_then(|l| l.get(lv as usize).copied()).unwrap_or(false);
-            p.list = Some(ListInfo { ordered, level: lv, start: 1, ..Default::default() });
+            let level = list.and_then(|l| l.get(lv as usize));
+            let ordered = level.is_some_and(|l| l.ordered);
+            let label = level.and_then(label);
+            // With its label known, the list keeps its identity, so its numbering goes on
+            // after the paragraphs between its items.
+            let id = if label.is_some() { u32::try_from(ls).unwrap_or(0) } else { 0 };
+            p.list = Some(ListInfo { ordered, level: lv, start: level.map_or(1, |l| l.start), list: id, label });
+        }
+        p.keep_next = st.keep_next;
+        if !st.tabs.is_empty() || st.keep_lines || st.widow_control.is_some() || st.contextual || st.shading.is_some() {
+            p.extra = Some(Box::new(wordcraft_doc::props::ParaProps {
+                tabs: (!st.tabs.is_empty()).then(|| st.tabs.clone()),
+                keep_lines: st.keep_lines.then_some(true),
+                widow_control: st.widow_control,
+                contextual_spacing: st.contextual.then_some(true),
+                shading: st.shading,
+                ..Default::default()
+            }));
         }
         p
     }
+}
+
+/// How a list level shows its number or bullet, from its `\leveltext`.
+fn label(level: &ListLevel) -> Option<model::Label> {
+    let mut chars = level.text.chars();
+    let len = chars.next()? as usize;
+    // Placeholders for levels 1..=9 are the characters U+0000..U+0008.
+    let text: String = chars
+        .take(len)
+        .map(|c| match u32::from(c) {
+            n @ 0..=8 => format!("%{}", n + 1),
+            // The Symbol and Wingdings bullets, as Unicode's own.
+            0xF0B7 => '\u{2022}'.to_string(),
+            0xF0A7 => '\u{25AA}'.to_string(),
+            0xF0D8 => '\u{27A2}'.to_string(),
+            0xF0FC => '\u{2713}'.to_string(),
+            0xF076 => '\u{2756}'.to_string(),
+            _ => c.to_string(),
+        })
+        .collect();
+    if text.is_empty() {
+        return None;
+    }
+    let mut label = model::Label::of_level(level.format, &text);
+    if let Some(indent) = level.indent {
+        let hanging = level.first.map_or(0, i32::saturating_neg);
+        label = label.placed(indent as f32 / 20.0, hanging as f32 / 20.0, level.align.unwrap_or(Align::Left));
+    }
+    Some(label)
 }
 
 /// The character formatting the paragraph style of `kind` gives its runs, as the writer's

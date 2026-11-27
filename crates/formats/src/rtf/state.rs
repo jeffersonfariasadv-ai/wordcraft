@@ -1,4 +1,25 @@
 use super::{Align, Cell, FBlock, Fmt, Para, Rgb, VAlign};
+use wordcraft_doc::props::{TabAlign, TabLeader, TabStop};
+
+/// Most tab stops kept on a paragraph (hostile input).
+pub(super) const MAX_TABS: usize = 64;
+
+/// Most characters kept of a list level's text (hostile input).
+pub(super) const MAX_LEVEL_TEXT: usize = 64;
+
+/// One `\listlevel` of the list table.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ListLevel {
+    pub(super) ordered: bool,
+    pub(super) format: wordcraft_doc::section::NumFormat,
+    /// `\leveltext` as read: its length, then its characters (levels as U+0000..U+0008).
+    pub(super) text: String,
+    pub(super) start: u32,
+    /// `\li` and `\fi`, twips.
+    pub(super) indent: Option<i32>,
+    pub(super) first: Option<i32>,
+    pub(super) align: Option<Align>,
+}
 
 /// Deepest group nesting we track; deeper groups share the innermost state.
 pub(super) const MAX_GROUPS: usize = 512;
@@ -22,6 +43,8 @@ pub(super) enum Dest {
     Info(u8),
     ListTable,
     ListOverride,
+    /// A list level's `\leveltext`, inside the list table.
+    LevelText,
     FldInst,
     Pict,
     Bookmark,
@@ -132,6 +155,16 @@ pub(super) struct St {
     pub(super) sa: Option<i32>,
     pub(super) sl: i32,
     pub(super) slmult: bool,
+    /// Tab stops (`\tx`, `\tb`), and the alignment and leader the next one takes.
+    pub(super) tabs: Vec<TabStop>,
+    pub(super) tab_align: TabAlign,
+    pub(super) tab_leader: TabLeader,
+    /// `\keepn`, `\keep`, `\widctlpar`/`\nowidctlpar`, `\contextualspace`, `\cbpat`.
+    pub(super) keep_next: bool,
+    pub(super) keep_lines: bool,
+    pub(super) widow_control: Option<bool>,
+    pub(super) contextual: bool,
+    pub(super) shading: Option<Rgb>,
     pub(super) li: Option<i32>,
     pub(super) ri: Option<i32>,
     pub(super) fi: Option<i32>,
@@ -164,6 +197,14 @@ impl Default for St {
             sa: None,
             sl: 0,
             slmult: false,
+            tabs: Vec::new(),
+            tab_align: TabAlign::Left,
+            tab_leader: TabLeader::None,
+            keep_next: false,
+            keep_lines: false,
+            widow_control: None,
+            contextual: false,
+            shading: None,
             li: None,
             ri: None,
             fi: None,

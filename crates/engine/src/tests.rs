@@ -12514,3 +12514,48 @@ fn page_down_extends_a_selection_that_ends_in_collapsed_outline_text() {
     assert!(s.sel.focus.path.0[0] > 6, "Page Down extends the selection a page on: {:?}", s.sel.focus);
     assert!(s.layout().caret(&s.sel.focus).is_some(), "to a place the outline shows");
 }
+
+/// What Word puts on the clipboard for a numbered heading with a line under it and a bulleted
+/// item: an HTML fragment without its style sheet, and RTF that has everything.
+const WORD_RTF_LISTS: &str = r"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}{\f3 Symbol;}}{\colortbl;\red255\green0\blue0;}
+{\*\listtable{\list{\listlevel\levelnfc0\leveljc0\levelstartat3{\leveltext\'02\'00);}{\levelnumbers\'01;}\fi-720\li720}\listid11}{\list{\listlevel\levelnfc23\levelstartat1{\leveltext\'01\u-3913 ?;}{\levelnumbers;}\f3\fi-360\li720}\listid22}}
+{\*\listoverridetable{\listoverride\listid11\listoverridecount0\ls1}{\listoverride\listid22\listoverridecount0\ls2}}
+\pard\ls1\ilvl0\fi-720\li720\keepn\brdrb\brdrs\brdrw10\brsp20\tqr\tldot\tx8000 {\listtext 3)\tab}\i\caps\fs22 Subordina\'e7\'e3o\par
+\pard\plain\ls2\ilvl0\fi-360\li720{\listtext\f3\'b7\tab}\cf1\fs22\uldb Metas\par
+\pard\plain\fs22 Texto\par
+\pard\plain\ls1\ilvl0\fi-720\li720{\listtext 4)\tab}\fs22 Pessoalidade\par}";
+
+#[test]
+fn paste_from_word_keeps_list_numbers_lines_and_paragraph_formatting() {
+    let mut s = s();
+    let html = "<p class=MsoNormal style='mso-list:l0 level1 lfo1'>3) Subordina\u{e7}\u{e3}o</p>";
+    run(&mut s, "edit.paste", json!({"text": "Subordina\u{e7}\u{e3}o", "html": html, "rtf": WORD_RTF_LISTS}));
+    let paras: Vec<_> = s
+        .doc
+        .body
+        .iter()
+        .filter_map(|b| match &**b {
+            wordcraft_doc::Block::Para(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    let level = |i: usize| {
+        let n = paras[i].props.numbering.expect("a list item");
+        let num = s.doc.numbering.nums.iter().find(|x| x.id == n.num).unwrap();
+        let a = s.doc.numbering.abstracts.iter().find(|a| a.id == num.abstract_id).unwrap();
+        (n.num, a.levels[0].clone())
+    };
+    let (first, l) = level(0);
+    assert_eq!((l.text.as_str(), l.start, l.indent, l.hanging), ("%1)", 3, 36.0, 36.0));
+    assert_eq!(level(1).1.text, "\u{2022}");
+    assert_eq!(level(3).0, first, "numbering goes on after the text between");
+    let head = &paras[0].props;
+    assert!(head.borders.is_some_and(|b| b.bottom.is_some()), "the line under the heading");
+    assert_eq!(head.keep_next, Some(true));
+    let tab = head.tabs.as_ref().and_then(|t| t.first().copied()).expect("tab stop");
+    assert_eq!((tab.pos, tab.align, tab.leader), (400.0, wordcraft_doc::props::TabAlign::Right, wordcraft_doc::props::TabLeader::Dot));
+    assert_eq!((head.space_before, head.space_after), (Some(0.0), Some(0.0)), "Word's spacing, not ours");
+    let chr = paras[0].props_of_char(0);
+    assert_eq!((chr.italic, chr.caps), (Some(true), Some(true)));
+    assert_eq!(paras[1].props_of_char(0).underline, Some(wordcraft_doc::props::Underline::Double));
+}

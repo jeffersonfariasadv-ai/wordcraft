@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use wordcraft_doc::edit::Fragment;
+use wordcraft_doc::props::LineSpacing;
 use wordcraft_doc::{Block, Document, Paragraph};
 
 use super::{delete_selection, sel_result};
@@ -240,18 +241,51 @@ fn has_content(d: &Document) -> bool {
     })
 }
 
+/// Whether a copy comes from Word: its HTML carries Word's own class names and `mso-`
+/// properties.
+fn from_word(html: &str) -> bool {
+    ["class=Mso", "class=\"Mso", "mso-", "urn:schemas-microsoft-com:office"].iter().any(|k| html.contains(k))
+}
+
+/// Word's RTF as a document. A paragraph or run that states no spacing or size has RTF's own
+/// (none, single lines, 12 pt), not those of the document it is pasted into.
+fn import_word_rtf(rtf: &str) -> Option<Document> {
+    let mut doc = wordcraft_formats::rtf::import(rtf.as_bytes()).ok().filter(has_content)?;
+    for b in &mut doc.body {
+        each_para(Arc::make_mut(b), 0, &mut |p| {
+            // Headings and other styled paragraphs take their style's.
+            if p.props.style.as_deref().is_some_and(|s| s != "ListParagraph") {
+                return;
+            }
+            p.props.space_before.get_or_insert(0.0);
+            p.props.space_after.get_or_insert(0.0);
+            p.props.line_spacing.get_or_insert(LineSpacing::Multiple(1.0));
+            for run in &mut p.runs {
+                run.props.size.get_or_insert(12.0);
+            }
+            p.touch();
+        });
+    }
+    Some(doc)
+}
+
 /// Another program's formatted copy, from the system clipboard's HTML, else its RTF (#687), as a
-/// fragment of this document. `None` when neither is given, either is larger than
-/// [`MAX_PASTE_BYTES`], or it holds nothing to paste (the caller pastes the text then).
+/// fragment of this document. A copy from Word takes its RTF first: the HTML arrives without its
+/// style sheet and writes lists as plain text, while the RTF holds the numbering, borders and
+/// spacing. `None` when neither is given, either is larger than [`MAX_PASTE_BYTES`], or it holds
+/// nothing to paste (the caller pastes the text then).
 pub fn rich_fragment(s: &mut Session, v: &Value) -> Option<Fragment> {
     let fits = |k: &str| p::str(v, k).filter(|t| !t.trim().is_empty() && t.len() <= MAX_PASTE_BYTES);
-    let doc = fits("html").map(import_html);
-    let doc = match doc.filter(has_content) {
+    let html = fits("html");
+    let rtf = fits("rtf").filter(|t| looks_like_rtf(t));
+    if html.is_some_and(from_word)
+        && let Some(doc) = rtf.and_then(import_word_rtf)
+    {
+        return Some(adopt(s, doc));
+    }
+    let doc = match html.map(import_html).filter(has_content) {
         Some(d) => d,
-        None => {
-            let rtf = fits("rtf").filter(|t| looks_like_rtf(t))?;
-            wordcraft_formats::rtf::import(rtf.as_bytes()).ok().filter(has_content)?
-        }
+        None => wordcraft_formats::rtf::import(rtf?.as_bytes()).ok().filter(has_content)?,
     };
     Some(adopt(s, doc))
 }
