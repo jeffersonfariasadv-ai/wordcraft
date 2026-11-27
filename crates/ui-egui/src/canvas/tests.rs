@@ -3043,6 +3043,18 @@ fn a_right_click_in_a_cell_deletes_the_table() {
     assert_eq!(h.state().session.undo_depth(), depth + 1);
 }
 
+/// Fork: Delete Rows and Delete Table are on the context menu itself, not only under Delete.
+#[test]
+fn the_cell_menu_has_delete_rows_and_table_at_the_top() {
+    let mut h = table_window();
+    let b = cell(&mut h, 0, 1);
+    let at = screen(&mut h, b.x + b.w / 2.0, b.y + b.h / 2.0);
+    right_click(&mut h, at);
+    assert_menu(&h, &["Delete Rows", "Delete Table"], true);
+    pick(&mut h, &["Delete Table"]);
+    assert!(h.state().session.doc.body.iter().all(|b| b.as_table().is_none()));
+}
+
 /// With a column's cells selected, a right-click on one of them keeps them: the menu is a
 /// column's (Merge Cells, Distribute) and its Text Direction turns just the
 /// column, in one undo step; one on a cell beside them drops them, though that cell lies

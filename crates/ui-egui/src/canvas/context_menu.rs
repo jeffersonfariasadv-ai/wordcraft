@@ -176,6 +176,9 @@ pub(super) fn context_menu(app: &mut WordApp, ui: &mut Ui) {
                 item(ui, app, "Insert Rows Below", "table.insertRowBelow", json!({}));
             })
         });
+        // Fork: the two deletes people look for are on the menu itself, not only in the submenu.
+        item(ui, app, "Delete Rows", "table.deleteRow", json!({}));
+        item(ui, app, "Delete Table", "table.deleteTable", json!({}));
         // Every Delete is there whatever is selected, as on Word's Delete button: with the caret
         // in a cell, Delete Table is how the table goes (#1198).
         ui.menu_button(tl!("Delete"), |ui| {
