@@ -205,7 +205,9 @@ pub(crate) fn copy_result(s: &mut Session) -> Value {
     (s.clipboard_html, s.clipboard_rtf) = match &s.clipboard {
         Some(f) => {
             let d = f.to_document();
-            (wordcraft_formats::html::export_fragment(&d), wordcraft_formats::rtf::export(&d))
+            // Another WordCraft window pastes the copy itself, which rides in the HTML.
+            let html = super::paste::carrier(f) + &wordcraft_formats::html::export_fragment(&d);
+            (html, wordcraft_formats::rtf::export(&d))
         }
         None => (String::new(), String::new()),
     };

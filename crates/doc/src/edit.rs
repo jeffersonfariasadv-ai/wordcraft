@@ -20,17 +20,41 @@ pub struct Fragment {
     /// gives each box a new story made from these.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parts: BTreeMap<u32, Part>,
+    /// The lists and styles of the document it was copied from, which its paragraphs refer to
+    /// by id: pasted into another document, the ones they use come along.
+    #[serde(skip)]
+    pub source: Option<FragmentSource>,
 }
 
 impl Fragment {
     pub fn plain_text(&self) -> String {
         self.to_document().plain_text(crate::StoryRef::Body)
     }
-    /// The fragment as the body of a new document (default styles).
+    /// The fragment as the body of a new document, with the lists and styles of the document it
+    /// was copied from (default styles when it wasn't copied from one).
     pub fn to_document(&self) -> Document {
         let mut d = Document::new();
+        if let Some(src) = &self.source {
+            d.numbering = src.numbering.clone();
+            d.styles = src.styles.clone();
+        }
         d.body = self.blocks.iter().cloned().map(Arc::new).collect();
         d
+    }
+    /// The fragment whole, as a document to carry it to another WordCraft window: its blocks as
+    /// the body, its text box stories as parts, and the lists and styles they use.
+    pub fn to_carrier(&self) -> Document {
+        let mut d = self.to_document();
+        d.parts.clone_from(&self.parts);
+        d
+    }
+    /// A fragment [`Self::to_carrier`] carried, read back (from another program's clipboard,
+    /// so its runs are put in order as when a document is opened).
+    pub fn from_carrier(mut d: Document) -> Fragment {
+        d.normalize_runs();
+        let parts = d.parts.iter().filter(|(_, p)| p.kind == PartKind::TextBox).map(|(k, p)| (*k, p.clone())).collect();
+        let source = Some(d.fragment_source());
+        Fragment { blocks: d.body.iter().map(|b| (**b).clone()).collect(), parts, source }
     }
     /// Whether the fragment holds an equation (in tables too), which a copy also puts on the
     /// system clipboard as MathML (#816).
@@ -967,7 +991,7 @@ impl Document {
         // Half a content control (one marker without the other) isn't copied.
         crate::control::balance_blocks(&mut blocks);
         let parts = self.text_box_parts(&blocks);
-        Fragment { blocks, parts }
+        Fragment { blocks, parts, source: Some(self.fragment_source()) }
     }
 
     /// A copy of the block at `path` (a whole table, say) as a fragment, with its text boxes.
@@ -989,7 +1013,7 @@ impl Document {
     fn fragment_of(&self, mut blocks: Vec<Block>) -> Fragment {
         crate::control::balance_blocks(&mut blocks);
         let parts = self.text_box_parts(&blocks);
-        Fragment { blocks, parts }
+        Fragment { blocks, parts, source: Some(self.fragment_source()) }
     }
 
     /// The table whose whole text `a..b` covers when the range runs across its cells: from the
@@ -1031,7 +1055,7 @@ impl Document {
     pub fn body_fragment(&self) -> Fragment {
         let blocks: Vec<Block> = self.body.iter().map(|b| (**b).clone()).collect();
         let parts = self.text_box_parts(&blocks);
-        Fragment { blocks, parts }
+        Fragment { blocks, parts, source: None }
     }
 
     /// Another document's body as a fragment of this one, to insert: the media, lists, styles,
@@ -1200,7 +1224,7 @@ impl Document {
         }
         let mut blocks: Vec<Block> = src.body.iter().map(|b| (**b).clone()).collect();
         blocks.iter_mut().for_each(|b| link.block(b));
-        Fragment { blocks, parts }
+        Fragment { blocks, parts, source: None }
     }
 
     /// [`Self::adopt_with`] as blocks to place in a story directly (a reader building one): its
@@ -1208,7 +1232,7 @@ impl Document {
     /// id the reader hasn't given out (ranges it holds aren't in this document yet); it moves past
     /// the adopted ones.
     pub fn adopt_blocks(&mut self, src: Document, keep_styles: bool, perms: &mut u32) -> Vec<Block> {
-        let Fragment { mut blocks, parts } = self.adopt_in(src, keep_styles, perms);
+        let Fragment { mut blocks, parts, .. } = self.adopt_in(src, keep_styles, perms);
         let mut budget = BoxBudget::new();
         self.adopt_text_boxes(&mut blocks, &parts, 0, &mut budget);
         blocks
@@ -1394,6 +1418,9 @@ impl Document {
         if self.para_at(pos).is_none() {
             return Err(DocError::BadPath(pos.path.to_string()));
         }
+        if let Some(src) = &frag.source {
+            self.receive_lists(&mut blocks, src);
+        }
         // Pasted text boxes get stories of their own (never shared with the copy's source).
         let mut budget = BoxBudget::new();
         self.adopt_text_boxes(&mut blocks, &frag.parts, 0, &mut budget);
@@ -1479,3 +1506,6 @@ impl Document {
 
 #[cfg(test)]
 mod tests;
+
+mod lists;
+pub use lists::FragmentSource;

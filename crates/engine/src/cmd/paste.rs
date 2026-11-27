@@ -241,6 +241,42 @@ fn has_content(d: &Document) -> bool {
     })
 }
 
+/// What starts WordCraft's own copy in the HTML it puts on the system clipboard, for a paste in
+/// another WordCraft window: its HTML and RTF can't hold all of it (list labels, borders,
+/// styles), so the copy itself rides along in a comment, which other programs ignore.
+const CARRIER: &str = "<!--WordCraft-fragment:";
+
+/// [`CARRIER`] and the copy (its document as JSON, `%`, `-`, `<` and `>` escaped so the comment
+/// stays one), or nothing when it is too large to carry.
+pub(crate) fn carrier(f: &Fragment) -> String {
+    let Ok(json) = serde_json::to_string(&f.to_carrier()) else { return String::new() };
+    if json.len() > MAX_PASTE_BYTES / 4 {
+        return String::new();
+    }
+    let mut out = String::with_capacity(json.len().saturating_add(64));
+    out.push_str(CARRIER);
+    for c in json.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '-' => out.push_str("%2D"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            c => out.push(c),
+        }
+    }
+    out.push_str("-->");
+    out
+}
+
+/// The copy a [`carrier`] in `html` holds, when it has one that reads.
+fn carried(html: &str) -> Option<Fragment> {
+    let at = html.find(CARRIER)?.checked_add(CARRIER.len())?;
+    let rest = html.get(at..)?;
+    let json = rest.get(..rest.find("-->")?)?.replace("%3C", "<").replace("%3E", ">").replace("%2D", "-").replace("%25", "%");
+    let doc = serde_json::from_str::<Document>(&json).ok()?;
+    Some(Fragment::from_carrier(doc)).filter(|f| !f.blocks.is_empty())
+}
+
 /// Whether a copy comes from Word: its HTML carries Word's own class names and `mso-`
 /// properties.
 fn from_word(html: &str) -> bool {
@@ -277,6 +313,10 @@ fn import_word_rtf(rtf: &str) -> Option<Document> {
 pub fn rich_fragment(s: &mut Session, v: &Value) -> Option<Fragment> {
     let fits = |k: &str| p::str(v, k).filter(|t| !t.trim().is_empty() && t.len() <= MAX_PASTE_BYTES);
     let html = fits("html");
+    // Another WordCraft window's copy, whole.
+    if let Some(f) = html.and_then(carried) {
+        return Some(f);
+    }
     let rtf = fits("rtf").filter(|t| looks_like_rtf(t));
     if html.is_some_and(from_word)
         && let Some(doc) = rtf.and_then(import_word_rtf)

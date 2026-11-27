@@ -12559,3 +12559,67 @@ fn paste_from_word_keeps_list_numbers_lines_and_paragraph_formatting() {
     assert_eq!((chr.italic, chr.caps), (Some(true), Some(true)));
     assert_eq!(paras[1].props_of_char(0).underline, Some(wordcraft_doc::props::Underline::Double));
 }
+
+/// A copy from one document pasted in another, in the same window or in another WordCraft
+/// window, keeps its list labels ("1)", its bullets), the line under a paragraph and its styles,
+/// even where the other document has a different list under the same id.
+#[test]
+fn paste_from_another_document_keeps_its_lists_lines_and_styles() {
+    use wordcraft_doc::numbering::{AbstractNum, Level, Num};
+    use wordcraft_doc::props::{Border, BorderStyle, Borders, NumRef};
+    use wordcraft_doc::styles::Style;
+    let list = |label: &str| {
+        let mut n = wordcraft_doc::numbering::Numbering::default();
+        n.abstracts.push(AbstractNum { id: 0, levels: vec![Level { text: label.into(), ..Default::default() }], ..Default::default() });
+        n.nums.push(Num { id: 1, abstract_id: 0, ..Default::default() });
+        Arc::new(n)
+    };
+    let mut src = wordcraft_doc::Document::new();
+    src.numbering = list("%1)");
+    Arc::make_mut(&mut src.styles).upsert(Style { id: "Topico".into(), name: "Topico".into(), ..Default::default() });
+    let line = Border { style: BorderStyle::Single, width: 0.5, color: None, space: 1.0 };
+    src.body = ["Subordina\u{e7}\u{e3}o:", "Cobran\u{e7}a de metas"]
+        .iter()
+        .map(|t| {
+            let mut p = wordcraft_doc::Paragraph::with_text(t, Default::default());
+            p.props.numbering = Some(NumRef { num: 1, level: 0 });
+            p.props.style = Some("Topico".into());
+            p.props.borders = Some(Borders { bottom: Some(line), ..Default::default() });
+            Arc::new(wordcraft_doc::Block::Para(p))
+        })
+        .collect();
+    let mut a = Session::new(src);
+    a.sel = crate::Selection { anchor: Pos::body(0, 0), focus: Pos::body(1, "Cobran\u{e7}a de metas".len()) };
+    let copied = run(&mut a, "edit.copy", json!({}));
+    // The other document's list 1 is a bulleted one.
+    let target = || {
+        let mut d = wordcraft_doc::Document::new();
+        d.numbering = list("\u{2022}");
+        Session::new(d)
+    };
+    let check = |s: &Session, how: &str| {
+        let Some(wordcraft_doc::Block::Para(p)) = s.doc.body.first().map(|b| &**b) else { panic!("{how}: no paragraph") };
+        let n = p.props.numbering.unwrap_or_else(|| panic!("{how}: no list"));
+        let num = s.doc.numbering.nums.iter().find(|x| x.id == n.num).unwrap();
+        let abs = s.doc.numbering.abstracts.iter().find(|x| x.id == num.abstract_id).unwrap();
+        assert_eq!(abs.levels[0].text, "%1)", "{how}");
+        assert!(p.props.borders.is_some_and(|b| b.bottom.is_some()), "{how}: the line under it");
+        assert!(s.doc.styles.get("Topico").is_some(), "{how}: its style");
+        let ours = s.doc.numbering.nums.iter().find(|x| x.id == 1).unwrap();
+        let ours = s.doc.numbering.abstracts.iter().find(|x| x.id == ours.abstract_id).unwrap();
+        assert_eq!(ours.levels[0].text, "\u{2022}", "{how}: the document's own list is untouched");
+    };
+    // The same window: documents share the clipboard.
+    let mut same = target();
+    same.clipboard = a.clipboard.clone();
+    run(&mut same, "edit.paste", json!({}));
+    check(&same, "same window");
+    // Another WordCraft window: only the system clipboard's text, HTML and RTF.
+    let mut other = target();
+    run(&mut other, "edit.paste", json!({"text": copied["text"], "html": copied["html"], "rtf": copied["rtf"]}));
+    check(&other, "other window");
+    // Pasted in its own document, the copy stays in the list it came from.
+    a.sel = crate::Selection::caret(Pos::body(1, "Cobran\u{e7}a de metas".len()));
+    run(&mut a, "edit.paste", json!({}));
+    assert_eq!(a.doc.numbering.nums.len(), 1);
+}
