@@ -87,6 +87,10 @@
         <RegistryValue Root="HKMU" Key="Software\Classes\.docx\OpenWithProgids" Name="WordCraft.Document" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\Applications\wordcraft.exe\SupportedTypes" Name=".docx" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\WordCraft\Capabilities\FileAssociations" Name=".docx" Value="WordCraft.Document" Type="string" />
+        <!-- Explorer's right-click ▸ New list. Windows shows a type there only when it has a
+             ShellNew key. A .docx cannot be an empty file (NullFile), so the command makes the
+             blank document itself: Explorer passes the new file's path as %1. -->
+        <RegistryValue Root="HKMU" Key="Software\Classes\.docx\ShellNew" Name="Command" Value="&quot;[#WordcraftCliExe]&quot; run --template blank --save &quot;%1&quot;" Type="string" />
 
         <ProgId Id="WordCraft.DocumentMacroEnabled" Description="Word Macro-Enabled Document" Icon="WordcraftExe" IconIndex="0" />
         <RegistryValue Root="HKMU" Key="Software\Classes\WordCraft.DocumentMacroEnabled\shell\open\command" Value="&quot;[#WordcraftExe]&quot; &quot;%1&quot;" Type="string" />
