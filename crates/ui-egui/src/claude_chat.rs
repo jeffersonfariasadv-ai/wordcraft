@@ -7,6 +7,10 @@
 //! undo, as the keyboard. The control channel is started the first time the window is used.
 //!
 //! Desktop only: a browser cannot start a process.
+//!
+//! Fork: when Claude Code's sign-in has expired, the panel says so and offers to sign in again
+//! (`claude auth login`, in its own window). The sign-in is Claude Code's: nothing of it passes
+//! through here.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::Receiver;
@@ -52,6 +56,8 @@ pub(crate) enum Line {
     Tool(String),
     /// Something the window says itself: an error, a hint.
     Note(String),
+    /// Claude Code is signed out: what to do, with the button that does it.
+    SignIn,
 }
 
 /// What the worker thread reports.
@@ -108,7 +114,15 @@ impl Chat {
                 }
             }
             Event::Failed(e) => {
-                self.lines.push(Line::Note(e));
+                if signed_out(&e) {
+                    // Claude Code also says it as a reply: one message is enough.
+                    if matches!(self.lines.last(), Some(Line::Claude(t)) if signed_out(t)) {
+                        self.lines.pop();
+                    }
+                    self.lines.push(Line::SignIn);
+                } else {
+                    self.lines.push(Line::Note(e));
+                }
                 self.finish();
             }
             Event::Done => self.finish(),
@@ -139,6 +153,15 @@ impl Chat {
         }
     }
 }
+
+/// Whether Claude Code's error says its sign-in is missing or has expired.
+fn signed_out(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    ["failed to authenticate", "not logged in", "claude auth login", "please run /login", "oauth token has expired"].iter().any(|s| m.contains(s))
+}
+
+/// What the panel says when Claude Code is signed out.
+const SIGN_IN: &str = "O login do Claude venceu. Clique em Entrar no Claude, conclua o login no navegador (se a janela preta pedir um código, cole-o lá) e envie a mensagem de novo.";
 
 /// The models the panel offers: the value for `claude --model` (an alias for the latest model of
 /// that family; empty leaves it to Claude Code) and its name.
@@ -296,6 +319,7 @@ struct Act {
     stop: bool,
     new_chat: bool,
     close: bool,
+    sign_in: bool,
 }
 
 /// A small round-cornered icon button: `kind` is `close` or `new`.
@@ -350,9 +374,17 @@ fn wrapped(text: &str, color: Color32, size: f32) -> egui::Label {
     egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap).selectable(true)
 }
 
-fn bubble(ui: &mut egui::Ui, t: &Tokens, line: &Line) {
+fn bubble(ui: &mut egui::Ui, t: &Tokens, line: &Line, act: &mut Act) {
     let width = ui.available_width();
     match line {
+        Line::SignIn => {
+            bubble(ui, t, &Line::Note(SIGN_IN.to_string()), act);
+            let button = egui::Button::new(RichText::new("Entrar no Claude").font(semibold(12.5)).color(Color32::WHITE))
+                .fill(ORANGE)
+                .corner_radius(10)
+                .min_size(vec2(160.0, 30.0));
+            act.sign_in |= ui.add(button).clicked();
+        }
         Line::You(text) => {
             ui.with_layout(egui::Layout::right_to_left(Align::TOP), |ui| {
                 egui::Frame::NONE.fill(ORANGE).corner_radius(12).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -598,7 +630,7 @@ pub(crate) fn dock(app: &mut WordApp, ui: &mut egui::Ui, t: Tokens) {
                         empty_state(ui, &t, &mut act, running);
                     }
                     for line in &app.claude.lines {
-                        bubble(ui, &t, line);
+                        bubble(ui, &t, line, &mut act);
                     }
                     if running {
                         ui.horizontal(|ui| {
@@ -618,6 +650,11 @@ pub(crate) fn dock(app: &mut WordApp, ui: &mut egui::Ui, t: Tokens) {
     }
     if act.new_chat {
         app.claude.new_chat();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if act.sign_in {
+        let said = native::sign_in().err().unwrap_or_else(|| "Abri a janela de login do Claude.".to_string());
+        app.claude.lines.push(Line::Note(said));
     }
     if let Some(prompt) = act.send {
         app.claude.input.clear();
@@ -813,6 +850,29 @@ pub(crate) mod native {
             _ => {}
         }
         out
+    }
+
+    /// Run `claude auth login` where the person can see it: it opens the browser, and on
+    /// Windows a console window for what it asks.
+    pub(crate) fn sign_in() -> Result<(), String> {
+        let claude = find_claude().ok_or_else(|| "Claude Code não encontrado.".to_string())?;
+        #[cfg(windows)]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = Command::new("cmd.exe");
+            // `start` gives it a console of its own; this program has none to share. A Windows
+            // path holds no quotes, so it stays inside its own.
+            cmd.raw_arg(format!("/d /c start \"Entrar no Claude\" cmd.exe /d /k \"\"{}\" auth login\"", claude.display()))
+                .creation_flags(0x0800_0000);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = Command::new(&claude);
+            cmd.args(["auth", "login"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            cmd
+        };
+        cmd.spawn().map(|_| ()).map_err(|e| format!("{}: {e}", claude.display()))
     }
 
     /// Start Claude on `prompt`, wired to the control channel on `port`.
@@ -1072,6 +1132,18 @@ mod tests {
     fn the_mcp_config_connects_to_the_given_port() {
         let c = mcp_config(std::path::Path::new("wordcraft-cli"), 4242);
         assert_eq!(c["mcpServers"]["wordcraft"]["args"], serde_json::json!(["mcp", "--connect", "127.0.0.1:4242"]));
+    }
+
+    /// An expired sign-in gives one message with the button, not the raw error twice.
+    #[test]
+    fn an_expired_sign_in_offers_to_sign_in_once() {
+        let error = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again";
+        let mut chat = Chat::default();
+        chat.apply(Event::Text(error.into()));
+        chat.apply(Event::Failed(error.into()));
+        assert_eq!(chat.lines, vec![Line::SignIn]);
+        chat.apply(Event::Failed("Rate limit reached".into()));
+        assert_eq!(chat.lines.last(), Some(&Line::Note("Rate limit reached".into())));
     }
 
     #[test]
