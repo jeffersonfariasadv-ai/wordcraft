@@ -52,6 +52,7 @@ pub fn copy_hidden(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// The name a new document gets in the default folder: `Documento 2026-11-07 14h05.docx`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn new_document_name(now: chrono::NaiveDateTime) -> String {
     format!("Documento {}.docx", now.format("%Y-%m-%d %Hh%M"))
 }
@@ -262,6 +263,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn new_document_names_follow_the_pattern() {
         let t = chrono::NaiveDate::from_ymd_opt(2026, 11, 7).and_then(|d| d.and_hms_opt(9, 5, 0)).unwrap();
