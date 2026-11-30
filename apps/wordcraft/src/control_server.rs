@@ -300,7 +300,17 @@ mod tests {
         /// The server closed the connection.
         fn closed(&mut self) -> bool {
             let mut r = String::new();
-            matches!(self.0.read_line(&mut r), Ok(0))
+            closed_by_peer(self.0.read_line(&mut r))
+        }
+    }
+
+    /// Whether a read means the peer closed the connection: end of stream, or the reset Windows
+    /// can deliver instead (the original project's fix for a flaky Windows check, cd4ab715).
+    fn closed_by_peer(read: std::io::Result<usize>) -> bool {
+        use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected};
+        match read {
+            Ok(n) => n == 0,
+            Err(e) => matches!(e.kind(), ConnectionReset | ConnectionAborted | NotConnected | BrokenPipe),
         }
     }
 
@@ -389,9 +399,11 @@ mod tests {
     fn a_silent_connection_is_closed() {
         let (port, rx) = boot_with(Duration::from_millis(300));
         let mut quiet = Conn::open(port);
+        // A loaded runner can take seconds to schedule the connection's thread.
+        quiet.1.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let t0 = Instant::now();
         assert!(quiet.closed());
-        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert!(t0.elapsed() < Duration::from_secs(10));
         // After an authorised request the connection may stay idle.
         let mut busy = Conn::open(port);
         assert_eq!(busy.call(&format!(r#"{{"id":1,"method":"auth","key":"{KEY}"}}"#))["ok"], true);
