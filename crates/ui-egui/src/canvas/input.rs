@@ -377,7 +377,9 @@ fn pointer_story(app: &WordApp, layout: &DocLayout, page: usize, x: f32, y: f32,
     let host = if is_box(story) { text_box_host(app, layout).unwrap_or(StoryRef::Body) } else { story };
     let in_hf = matches!(part_kind(app, host), Some(PartKind::Header | PartKind::Footer));
     let hf_box = if in_hf { layout.header_footer_text_box_at(page, x, y).map(StoryRef::Part) } else { None };
-    match (hf_box, layout.story_at(page, x, y)) {
+    // A text box inside a group or canvas: its story, whatever text lies beside it.
+    let member = if in_hf { None } else { crate::objects::member_text_at(app, layout, page, x, y, 4.0).map(StoryRef::Part) };
+    match (hf_box.or(member), layout.story_at(page, x, y)) {
         (Some(b), _) => b,
         (None, Some(s)) if is_note(s) => s,
         (None, Some(s)) if is_box(s) && !in_hf => s,

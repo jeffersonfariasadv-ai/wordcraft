@@ -1,3 +1,6 @@
+use wordcraft_doc::TextColor;
+use wordcraft_doc::props::Rgb;
+
 use super::{Counters, Document, LevelSuffix, NumFormat, Path, Pos, StoryRef, Stroke, Tokens, Ui, WordApp, json, regular, semibold, vec2};
 
 /// Draws the Navigation pane: search box and tabs, page list, find results and heading outline.
@@ -75,6 +78,7 @@ pub(super) fn nav(app: &mut WordApp, ui: &mut Ui) {
             let caret = app.session.sel.focus.clone();
             let items = nav_headings(&app.session.doc);
             let current = items.iter().rposition(|(path, ..)| *path <= caret.path);
+            let edited = last_edited(app, &items);
             if items.is_empty() {
                 ui.label(egui::RichText::new(tl!("Create an interactive outline of your document.\n\nIt's a great way to keep track of where you are or quickly move your content around.\n\nTo get started, go to the Home tab and apply Heading styles to the headings in your document.")).weak());
             }
@@ -88,7 +92,8 @@ pub(super) fn nav(app: &mut WordApp, ui: &mut Ui) {
                     continue;
                 }
                 let collapsed = collapsed_flags[i];
-                let (toggle, r) = nav_heading(ui, lv, &txt, current == Some(i), has_children[i].then_some(collapsed));
+                let marks = HeadingMarks { color: heading_color(&app.session.doc, &path), edited: edited == Some(i) };
+                let (toggle, r) = nav_heading(ui, lv, &txt, current == Some(i), has_children[i].then_some(collapsed), marks);
                 if toggle {
                     if !app.ui.nav_collapsed.remove(&path) {
                         app.ui.nav_collapsed.insert(path);
@@ -104,6 +109,57 @@ pub(super) fn nav(app: &mut WordApp, ui: &mut Ui) {
             }
         }
     });
+}
+
+/// How many documents' last-edited headings are remembered.
+const MAX_REMEMBERED: usize = 200;
+
+/// Fork: the heading under which the document was last edited, as an index into `items`. It is
+/// remembered with the file, so it is still marked when the document is opened again.
+fn last_edited(app: &mut WordApp, items: &[(Path, u8, String)]) -> Option<usize> {
+    let key = app.session.path.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let Some(edit) = app.session.last_body_edit() else {
+        let heading = app.ui.nav_last_edited.get(&key?)?;
+        return items.iter().position(|(_, _, t)| t == heading);
+    };
+    let index = items.iter().rposition(|(path, ..)| *path <= edit.path)?;
+    if let (Some(key), Some((_, _, text))) = (key, items.get(index))
+        && app.ui.nav_last_edited.get(&key) != Some(text)
+    {
+        if app.ui.nav_last_edited.len() >= MAX_REMEMBERED {
+            app.ui.nav_last_edited.pop_first();
+        }
+        app.ui.nav_last_edited.insert(key, text.clone());
+    }
+    Some(index)
+}
+
+/// Fork: the colour most of a heading's text is in, so the pane shows it in that colour. `None`
+/// for automatic or black text, which keeps the pane's own text colour.
+pub(super) fn heading_color(doc: &Document, path: &Path) -> Option<Rgb> {
+    let p = doc.para(StoryRef::Body, path)?;
+    let style = doc.styles.resolve_para(&p.props).style;
+    let mut tally: Vec<(TextColor, usize)> = Vec::new();
+    for run in &p.runs {
+        let color = doc.styles.resolve_char(Some(&style), &run.props).color;
+        match tally.iter_mut().find(|(c, _)| *c == color) {
+            Some((_, n)) => *n = n.saturating_add(run.len),
+            None => tally.push((color, run.len)),
+        }
+    }
+    match tally.into_iter().max_by_key(|(_, n)| *n)?.0 {
+        TextColor::Rgb(c) if c.0.max(c.1).max(c.2) > 0x30 => Some(c),
+        _ => None,
+    }
+}
+
+/// Fork: what the pane shows of a heading besides its text.
+#[derive(Clone, Copy, Default)]
+pub(super) struct HeadingMarks {
+    /// The colour of the heading's text in the document.
+    pub color: Option<Rgb>,
+    /// The document was last edited under it: a light blue row.
+    pub edited: bool,
 }
 
 /// Which headings the pane shows: those under a collapsed heading (every following heading
@@ -159,7 +215,14 @@ pub(super) fn nav_headings(doc: &Document) -> Vec<(Path, u8, String)> {
 /// enlarge the panel. A heading too long for the width wraps onto further lines — a word
 /// wider than the pane is broken too — and the row grows with it, so the label reads whole
 /// instead of ending in an ellipsis (#3015).
-pub(super) fn nav_heading(ui: &mut Ui, level: u8, text: &str, selected: bool, collapsed: Option<bool>) -> (bool, egui::Response) {
+pub(super) fn nav_heading(
+    ui: &mut Ui,
+    level: u8,
+    text: &str,
+    selected: bool,
+    collapsed: Option<bool>,
+    marks: HeadingMarks,
+) -> (bool, egui::Response) {
     ui.horizontal(|ui| {
         ui.add_space(level as f32 * 14.0);
         // The triangle is drawn in code; headings without children keep an empty slot so text aligns.
@@ -176,14 +239,19 @@ pub(super) fn nav_heading(ui: &mut Ui, level: u8, text: &str, selected: bool, co
             ui.painter().add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
             toggled = tri.clicked();
         }
-        let label = egui::RichText::new(text).font(if level == 0 { semibold(12.5) } else { regular(12.5) });
+        let mut label = egui::RichText::new(text).font(if level == 0 { semibold(12.5) } else { regular(12.5) });
+        if let Some(c) = marks.color {
+            label = label.color(egui::Color32::from_rgb(c.0, c.1, c.2));
+        }
         let width = ui.available_width();
-        let r = ui.add(
-            // The trailing grow atom takes the spare width, so the text starts flush left
-            // under its parent instead of centred, as in Word (#1199). A minimum height
-            // keeps short headings on one row; a wrapped one becomes as tall as it needs.
-            egui::Button::selectable(selected, (label, egui::Atom::grow())).wrap().min_size(vec2(width, ui.spacing().interact_size.y)),
-        );
+        // The trailing grow atom takes the spare width, so the text starts flush left
+        // under its parent instead of centred, as in Word (#1199). A minimum height
+        // keeps short headings on one row; a wrapped one becomes as tall as it needs.
+        let mut button = egui::Button::selectable(selected, (label, egui::Atom::grow())).wrap().min_size(vec2(width, ui.spacing().interact_size.y));
+        if marks.edited {
+            button = button.fill(Tokens::get(ui.ctx()).nav_last_edit).frame_when_inactive(true);
+        }
+        let r = ui.add(button);
         (toggled, r)
     })
     .inner

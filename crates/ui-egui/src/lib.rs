@@ -342,6 +342,9 @@ pub struct UiState {
     /// Headings whose sub-headings the Navigation pane hides (#1997); per session, not saved.
     #[serde(skip)]
     pub nav_collapsed: std::collections::HashSet<wordcraft_doc::Path>,
+    /// Fork: by document file, the heading last edited under, so the Navigation pane still marks
+    /// where work stopped after the document is closed and opened again.
+    pub nav_last_edited: std::collections::BTreeMap<String, String>,
     pub show_discord: bool,
     /// User name (File › Options) for comments and tracked changes. `None` (no saved name) keeps
     /// the default; a saved empty name stays empty (#4368).
@@ -480,6 +483,7 @@ impl Default for UiState {
             pane_places: Default::default(),
             pane_order: Vec::new(),
             nav_collapsed: Default::default(),
+            nav_last_edited: Default::default(),
             show_discord: true,
             author: None,
             window: None,

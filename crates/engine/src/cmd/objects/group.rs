@@ -43,6 +43,8 @@ pub(super) fn add_object(s: &mut Session, v: &Value) -> CmdResult {
 /// A group among them is merged in (its members join the new group).
 pub(super) fn group(s: &mut Session, _: &Value) -> CmdResult {
     use wordcraft_doc::para::GroupChild;
+    // Group acts on whole objects, not on a member picked inside one.
+    s.member = None;
     let mut picks = picked_objects(s);
     if picks.len() < 2 {
         return Err(CmdError::Disabled("select two or more pictures or shapes first".into()));
@@ -55,8 +57,8 @@ pub(super) fn group(s: &mut Session, _: &Value) -> CmdResult {
         return Err(CmdError::Disabled("objects in different stories (body, header, footer) can't be grouped".into()));
     }
     for pos in &picks {
-        if pos.path.depth() > 0 || !movable_story(s, pos.story) {
-            return Err(CmdError::Disabled("only objects in the body text, headers and footers (not in tables) can be grouped".into()));
+        if !movable_story(s, pos.story) {
+            return Err(CmdError::Disabled("only objects in the body text, headers and footers can be grouped".into()));
         }
         let obj = s.doc.para_at(pos).and_then(|p| p.object_at(pos.off)).cloned().ok_or_else(|| CmdError::Failed("object vanished".into()))?;
         if matches!(obj, InlineObject::Graphic { .. }) {
@@ -141,6 +143,7 @@ pub(super) fn group(s: &mut Session, _: &Value) -> CmdResult {
 /// the places and sizes the group shows them, anchored where the group was. They stay
 /// selected, so Group puts them back together.
 pub(super) fn ungroup(s: &mut Session, _: &Value) -> CmdResult {
+    s.member = None;
     let (pos, obj) = selected(s).ok_or_else(|| CmdError::Disabled("select a group first".into()))?;
     let InlineObject::Group { w, h, float, .. } = &obj else { return Err(CmdError::Disabled("select a group first".into())) };
     if holds_ink(&obj) {
@@ -148,7 +151,7 @@ pub(super) fn ungroup(s: &mut Session, _: &Value) -> CmdResult {
     }
     // Its offsets, explicit: the members are placed from the same anchor.
     let pos = if float.wrap == Wrap::Inline {
-        if pos.path.depth() > 0 || !movable_story(s, pos.story) {
+        if !movable_story(s, pos.story) {
             return Err(CmdError::Disabled("only groups in the body text, headers and footers can be ungrouped in line with text".into()));
         }
         let hit = s.layout().object(&pos, s.page_hint).ok_or_else(|| CmdError::Failed("the object isn't laid out".into()))?;

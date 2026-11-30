@@ -11,6 +11,11 @@ alterações estão neste repositório; nada precisa ser refeito.
   copiado como `NOME.docx.bak` (arquivo oculto).
 - **Sem aviso de atualização** do WordCraft oficial: as novidades chegam pelo comando `/atualizar`
   e pela tarefa semanal (instruções em `.claude/tarefa-semanal.md`).
+- **Figuras, formas e grupos como no Word:** 1º clique pega o grupo, 2º clique pega a peça dentro
+  dele (mover, redimensionar, excluir, copiar); clicar no texto de uma forma edita o texto; objetos
+  em tabelas também movem e agrupam; Agrupar/Desagrupar no botão direito.
+- **Painel de Navegação:** o último título editado fica com fundo azul claro (lembrado por
+  arquivo) e cada título aparece na cor que tem no documento.
 - Código: `crates/ui-egui/src/autosave_fork.rs` e os trechos marcados com "Fork:".
 
 ## Restaurar num computador novo

@@ -1104,3 +1104,97 @@ fn clicking_and_dragging_inside_a_canvas_works_on_its_members() {
     let is_box = matches!(story, StoryRef::Part(id) if h.state().session.doc.parts.get(&id).is_some_and(|p| p.kind == PartKind::TextBox));
     assert!(is_box, "the caret is in the text box's text: {story:?}");
 }
+
+/// Fork: in a plain group the mouse works as in Word: the first click takes the group, the next
+/// the member under it, dragging that member moves it alone; a click in a member's text puts the
+/// caret there and a double-click selects the word.
+#[test]
+fn clicking_and_dragging_in_a_group_works_on_its_members() {
+    use egui::{Event, PointerButton};
+    use wordcraft_engine::cmd::canvas::selected_member;
+    let mut a = WordApp::new(wordcraft_engine::Session::new(Document::new()), crate::Services::default());
+    a.run("view.commentsPane", json!({"value": false})).unwrap();
+    a.run("document.setText", json!({"text": "\n\n\n"})).unwrap();
+    a.run("caret.docStart", json!({})).unwrap();
+    a.run("insert.shape", json!({"kind": "rectangle", "width": 100, "height": 60})).unwrap();
+    a.run("arrange.wrap", json!({"wrap": "inFrontOfText"})).unwrap();
+    a.run("arrange.bounds", json!({"page": 0, "x": 100, "y": 300})).unwrap();
+    a.run("caret.docEnd", json!({})).unwrap();
+    a.run("insert.textBox", json!({"text": "Label"})).unwrap();
+    a.run("select.objects", json!({"index": 1})).unwrap();
+    a.run("arrange.wrap", json!({"wrap": "inFrontOfText"})).unwrap();
+    a.run("arrange.bounds", json!({"page": 0, "x": 300, "y": 300, "width": 150, "height": 80})).unwrap();
+    a.run("select.addObject", json!({"index": 0})).unwrap();
+    a.run("arrange.group", json!({})).unwrap();
+    a.run("caret.docStart", json!({})).unwrap();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        a,
+    );
+    crate::table_resize::tests::steps(&mut h, 6);
+    let at = |h: &mut crate::table_resize::tests::H, x: f32, y: f32| crate::canvas::page_to_screen(h.state_mut(), 0, x, y).unwrap();
+    let click = |h: &mut crate::table_resize::tests::H, p: Pos2| {
+        h.event(Event::PointerMoved(p));
+        h.step();
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.step();
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        for _ in 0..40 {
+            h.step();
+        }
+    };
+    let member = |h: &crate::table_resize::tests::H| selected_member(&h.state().session).map(|(_, i, _)| i);
+    let frames = |h: &mut crate::table_resize::tests::H| {
+        let (pos, _) = selected(h.state()).expect("the group is selected");
+        let r = h.state_mut().session.layout().object(&pos, 0).unwrap().rect;
+        let o = h.state().session.doc.para_at(&pos).and_then(|p| p.object_at(pos.off)).unwrap();
+        o.group_rects(r.x, r.y, r.w, r.h).into_iter().map(|(f, _)| f).collect::<Vec<_>>()
+    };
+
+    let on_rect = at(&mut h, 150.0, 330.0);
+    click(&mut h, on_rect);
+    assert!(selected(h.state()).is_some() && member(&h).is_none(), "the group first");
+    click(&mut h, on_rect);
+    assert_eq!(member(&h), Some(0), "then the shape in it");
+
+    // Dragging the picked shape moves it alone.
+    let to = at(&mut h, 170.0, 380.0);
+    h.event(Event::PointerButton { pos: on_rect, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    h.step();
+    for p in [on_rect + egui::vec2(0.0, 30.0), to] {
+        h.event(Event::PointerMoved(p));
+        h.step();
+    }
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+    for _ in 0..3 {
+        h.step();
+    }
+    let f = frames(&mut h);
+    assert!((f[0][0] - 120.0).abs() < 0.5 && (f[0][1] - 350.0).abs() < 0.5, "{f:?}");
+    assert!((f[1][0] - 300.0).abs() < 0.5 && (f[1][1] - 300.0).abs() < 0.5, "{f:?}");
+
+    // A click in the text box's text types there; a double-click selects the word.
+    let in_box = at(&mut h, 320.0, 312.0);
+    click(&mut h, in_box);
+    let story = h.state().session.sel.focus.story;
+    assert!(matches!(story, StoryRef::Part(id) if h.state().session.doc.parts.get(&id).is_some_and(|p| p.kind == PartKind::TextBox)), "{story:?}");
+    click(&mut h, in_box);
+    assert_eq!(h.state().session.sel.focus.story, story, "still in the box");
+    h.state_mut().run("text.insert", json!({"text": "x"})).unwrap();
+    assert!(h.state().session.doc.plain_text(story).contains('x'));
+    for _ in 0..4 {
+        h.step();
+    }
+    let word = at(&mut h, 315.0, 312.0);
+    h.event(Event::PointerMoved(word));
+    for pressed in [true, false, true, false] {
+        h.event(Event::PointerButton { pos: word, button: PointerButton::Primary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+    h.step();
+    assert!(!h.state().session.sel.is_collapsed() && h.state().session.sel.focus.story == story, "{:?}", h.state().session.sel);
+}

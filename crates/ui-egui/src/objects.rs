@@ -24,6 +24,10 @@
 //! gets the frame and handles, inside the canvas's frame, and is dragged, resized and turned on
 //! its own; a press in a text box member's text puts the caret there. The canvas itself is
 //! picked where no member is.
+//!
+//! Fork: a plain group works as in Word: the first click selects the group, the next one the
+//! member under it (dragging then moves that member), and a press in a member's text puts the
+//! caret there. Shift+click adds objects, text boxes anywhere on them.
 
 use egui::{Color32, Painter, Pos2, Rect, Ui};
 use serde_json::json;
@@ -68,6 +72,9 @@ pub struct ObjectDrag {
     /// Moving an In Line with Text object: the text position under the pointer, where it lands,
     /// and the colour of the bold insertion cursor drawn there.
     drop_at: Option<(Pos, Color32)>,
+    /// A press on a member of the selected group: released without a drag, the member is picked
+    /// (a drag moves the whole group).
+    pick: Option<usize>,
 }
 
 /// How near (screen points) a press must be to a connector's end to grab it.
@@ -151,7 +158,7 @@ fn hit_object<'a>(app: &'a WordApp, hit: &ObjectHit) -> Option<&'a InlineObject>
     let o = app.session.doc.para_at(&pos).and_then(|p| p.object_at(pos.off))?;
     match (hit.member, o) {
         (None, _) => Some(o),
-        (Some(i), InlineObject::Group { children, canvas: Some(_), .. }) => children.get(i).map(|c| &c.obj),
+        (Some(i), InlineObject::Group { children, .. }) => children.get(i).map(|c| &c.obj),
         _ => None,
     }
 }
@@ -166,7 +173,7 @@ fn member_hit(app: &WordApp, canvas: &ObjectHit, index: usize) -> Option<ObjectH
 }
 
 /// The canvas (or plain group) object of hit `canvas` when its members can be picked: hit as a
-/// whole, not turned. A plain group only gives its text boxes' text ([`member_at`]).
+/// whole, not turned.
 fn pickable_canvas<'a>(app: &'a WordApp, canvas: &ObjectHit) -> Option<&'a InlineObject> {
     let pos = canvas.pos();
     let o = app.session.doc.para_at(&pos).and_then(|p| p.object_at(pos.off)).filter(|o| matches!(o, InlineObject::Group { .. }))?;
@@ -198,19 +205,37 @@ fn member_with_frame(app: &WordApp, canvas: &ObjectHit, o: &InlineObject, index:
 /// The members' frames are worked out once for all of them.
 fn member_at(app: &WordApp, canvas: &ObjectHit, x: f32, y: f32, edge: f32) -> Option<ObjectHit> {
     let (o, r) = (pickable_canvas(app, canvas)?, canvas.rect);
-    // Members are drawn clipped to the canvas: only what shows is grabbed.
-    if !r.contains(wordcraft_geom::Point::new(x, y)) {
+    // Members are drawn clipped to a canvas: only what shows is grabbed.
+    if o.is_canvas() && !r.contains(wordcraft_geom::Point::new(x, y)) {
         return None;
     }
-    let found = o
-        .member_rects(r.x, r.y, r.w, r.h)
+    o.member_rects(r.x, r.y, r.w, r.h)
         .into_iter()
         .rev()
         .filter_map(|(i, frame)| member_with_frame(app, canvas, o, i, frame))
-        .find(|m| m.rect.expand(edge).contains(m.unspin(x, y)));
-    // A plain group (a form made of text boxes, as Word documents have) is moved as a whole;
-    // only the text of a box in it is picked, to put the caret there.
-    found.filter(|m| o.is_canvas() || in_text(m, x, y, edge))
+        .find(|m| m.rect.expand(edge).contains(m.unspin(x, y)))
+}
+
+/// Where the text box showing story `id` is: its own object, or, for a box inside a group or a
+/// canvas, that member.
+pub(crate) fn text_box_hit(app: &WordApp, layout: &DocLayout, id: u32) -> Option<ObjectHit> {
+    let hint = app.session.page_hint;
+    if let Some(o) = layout.text_box(id, hint) {
+        return Some(o);
+    }
+    let object = |o: &ObjectHit| app.session.doc.para_at(&o.pos()).and_then(|p| p.object_at(o.off));
+    let group = layout.find_object(hint, |o| matches!(object(o), Some(g @ InlineObject::Group { .. }) if g.text_boxes().contains(&id)))?;
+    let InlineObject::Group { children, .. } = object(&group)? else { return None };
+    let index = children.iter().position(|c| c.obj.text_box() == Some(id))?;
+    member_hit(app, &group, index).or(Some(group))
+}
+
+/// The story of the group or canvas member whose text is at page point (x, y).
+pub(crate) fn member_text_at(app: &WordApp, layout: &DocLayout, page: usize, x: f32, y: f32, edge: f32) -> Option<u32> {
+    let object = layout.object_at_in(page, x, y, edge, StoryRef::Body)?;
+    let member = member_at(app, &object, x, y, edge).filter(|m| in_text(m, x, y, edge))?;
+    let id = member.text_box?;
+    Some(app.session.doc.text_box_chain(id).and_then(|c| c.first().copied()).unwrap_or(id))
 }
 
 /// Whether the page point (x, y) is in a text box member's text rather than on its border.
@@ -240,7 +265,7 @@ pub fn active(app: &WordApp, layout: &DocLayout) -> Option<(ObjectHit, bool)> {
         return Some((canvas, false));
     }
     match app.session.sel.focus.story {
-        StoryRef::Part(id) if crate::canvas::in_text_box(app) => layout.text_box(id, hint).map(|o| (o, true)),
+        StoryRef::Part(id) if crate::canvas::in_text_box(app) => text_box_hit(app, layout, id).map(|o| (o, true)),
         _ => None,
     }
 }
@@ -326,6 +351,8 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, pages: &[Rect]
                 d.preview = preview(app, ui.ctx(), layout, &d.object, scale);
             }
             app.canvas.obj_drag = Some(d);
+        } else if let Some(index) = d.pick.filter(|_| !d.drag.moved) {
+            let _ = app.run("select.member", json!({"index": index}));
         } else {
             drop(app, &d);
         }
@@ -355,11 +382,12 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, pages: &[Rect]
             preview: None,
             copy: false,
             drop_at: None,
+            pick: None,
         });
         return true;
     }
     let grabbed = grab_at(app, layout, pages, scale, at).or_else(|| pressed.then(|| behind_drag_at(app, layout, pages, scale, at)).flatten());
-    let Some((object, grab)) = grabbed else { return false };
+    let Some((object, grab)) = grabbed else { return pressed && add_text_box(app, ui, layout, pages, scale, at) };
     // Double-click a SmartArt graphic (selected by the first click) to edit its text.
     if resp.double_clicked() && wordcraft_engine::cmd::smart_art::selected_smart_art(&app.session).is_some() {
         let _ = app.run("smartArt.textPane", json!({"value": true}));
@@ -367,7 +395,10 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, pages: &[Rect]
     }
     // Double-click a shape to type in it, as in Word: the second press on the shape the first
     // selected (presses are counted as they go down, as the text's are).
-    if pressed && grab == Grab::Move && object.member.is_none() {
+    let picked = wordcraft_engine::cmd::canvas::selected_member(&app.session).map(|(_, i, _)| i);
+    let in_member_text = crate::canvas::page_at(pages, layout, scale, at)
+        .is_some_and(|(_, x, y)| object.member.is_some() && in_text(&object, x, y, EDGE / scale.max(0.01)));
+    if pressed && grab == Grab::Move && !in_member_text && (object.member.is_none() || object.member == picked) {
         let now = ui.input(|i| i.time);
         let (delay, dist) = ui.ctx().options(|o| (o.input_options.max_double_click_delay, o.input_options.max_click_dist));
         let clicks = crate::canvas::press_count(app.canvas.last_press, now, at, delay, dist);
@@ -380,10 +411,16 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, pages: &[Rect]
     }
     // Shift/Ctrl+click adds an object to the selected ones (or takes it out), for Group.
     let adding = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-    if let Some(index) = object.member.filter(|_| pressed && !adding) {
+    // In a plain group, a first press takes the group; once it is selected a press picks the
+    // member under it, and dragging a member not yet picked still moves the group.
+    let group_selected = selected(app).is_some_and(|(p, _)| p == object.pos());
+    let canvas = app.session.doc.para_at(&object.pos()).and_then(|p| p.object_at(object.off)).is_some_and(InlineObject::is_canvas);
+    let member = object.member.filter(|_| canvas || in_member_text || (group_selected && (picked.is_some() || grab != Grab::Move)));
+    if let Some(index) = member.filter(|_| (pressed || in_member_text) && !adding) {
         return press_member(app, layout, pages, scale, at, object, index, grab);
     }
-    // Adding to the selection takes the whole canvas.
+    let pick = object.member.filter(|_| pressed && !adding && group_selected && picked.is_none() && grab == Grab::Move);
+    // Anything else takes the whole group or canvas.
     let object = match object.member {
         Some(_) => match layout.object(&object.pos(), object.page) {
             Some(o) => o,
@@ -418,6 +455,7 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, pages: &[Rect]
             preview: None,
             copy: false,
             drop_at: None,
+            pick: None,
         });
         return false;
     }
@@ -429,7 +467,7 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, pages: &[Rect]
             Some((_, o)) => (wordcraft_engine::cmd::objects::min_size(o), matches!(o, InlineObject::Image { .. })),
             None => return true,
         };
-        // Objects in table cells can be selected and resized, not moved; charts neither.
+        // Charts can be selected and resized, not moved.
         let size_only = size_only(app, &object);
         if !fixed(app, &object) && (grab != Grab::Move || (movable(app, &object) && !size_only)) {
             let copy = grab == Grab::Move && ui.input(|i| i.modifiers.command);
@@ -445,10 +483,25 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, pages: &[Rect]
                 preview: None,
                 copy,
                 drop_at: None,
+                pick,
             });
+        } else if let Some(index) = pick {
+            let _ = app.run("select.member", json!({"index": index}));
         }
     }
     true
+}
+
+/// Shift/Ctrl+click inside a text box, with an object already selected: the box joins the
+/// selection (its inside is otherwise its text), as in Word.
+fn add_text_box(app: &mut WordApp, ui: &Ui, layout: &DocLayout, pages: &[Rect], scale: f32, at: Pos2) -> bool {
+    if !ui.input(|i| i.modifiers.shift || i.modifiers.command) || selected(app).is_none() {
+        return false;
+    }
+    let story = active_story(app, layout);
+    let Some((page, x, y)) = crate::canvas::page_at(pages, layout, scale, at) else { return false };
+    let found = layout.find_object(page, |o| o.page == page && o.story == story && o.text_box.is_some() && o.rect.contains(o.unspin(x, y)));
+    found.is_some_and(|o| app.run("select.addObject", json!({"pos": o.pos()})).is_ok())
 }
 
 /// A press on member `index` of a canvas (`object` is the member's hit): in a text box member's
@@ -463,8 +516,13 @@ fn press_member(app: &mut WordApp, layout: &DocLayout, pages: &[Rect], scale: f3
     {
         // A box linked from another shows (and edits) that box's story.
         let id = app.session.doc.text_box_chain(id).and_then(|c| c.first().copied()).unwrap_or(id);
+        // Already typing there: the text takes the press (drag-select, double-click a word).
+        if app.session.sel.focus.story == StoryRef::Part(id) {
+            return false;
+        }
         if let Some(pos) = layout.hit(page, x, y, StoryRef::Part(id)) {
             let _ = app.run("caret.set", json!({"pos": pos}));
+            app.canvas.want_focus = true;
         }
         return true;
     }
@@ -488,6 +546,7 @@ fn press_member(app: &mut WordApp, layout: &DocLayout, pages: &[Rect], scale: f3
         preview: None,
         copy: false,
         drop_at: None,
+        pick: None,
     });
     true
 }
@@ -605,6 +664,11 @@ pub fn select_at(app: &mut WordApp, layout: &DocLayout, pages: &[Rect], scale: f
         let end = Pos { off: pos.off + OBJ.len_utf8(), ..pos.clone() };
         let _ = app.run("select.range", json!({"anchor": pos, "focus": end}));
     }
+    if let Some(index) = object.member
+        && wordcraft_engine::cmd::objects::picked_objects(&app.session).len() == 1
+    {
+        let _ = app.run("select.member", json!({"index": index}));
+    }
     true
 }
 
@@ -641,11 +705,11 @@ fn grab_at(app: &WordApp, layout: &DocLayout, pages: &[Rect], scale: f32, at: Po
     })
 }
 
-/// Objects that can be dragged to a new place: those in the own paragraphs of the body or of a
+/// Objects that can be dragged to a new place: those of the body (table cells too) or of a
 /// header/footer.
 fn movable(app: &WordApp, o: &ObjectHit) -> bool {
-    // A canvas member moves inside its canvas, wherever the canvas is.
-    (o.member.is_some() || o.path.depth() == 0) && selectable_story(app, o.story)
+    // A group or canvas member moves inside its group, wherever that is.
+    o.member.is_some() || selectable_story(app, o.story)
 }
 
 /// Whether a Behind Text object of this kind is grabbed by pressing its body. Pictures, shapes and
@@ -755,7 +819,9 @@ fn drop(app: &mut WordApp, d: &ObjectDrag) {
         }
         Grab::Resize(_) => json!({"width": r.w, "height": r.h}),
     };
-    let _ = app.run("arrange.bounds", params);
+    if let Err(e) = app.run("arrange.bounds", params) {
+        app.status(e);
+    }
 }
 
 /// Draw the frame of the active object, or the drag preview.
@@ -935,6 +1001,9 @@ pub fn key(app: &mut WordApp, key: egui::Key, m: egui::Modifiers) -> bool {
         egui::Key::ArrowUp => (0.0, -step),
         egui::Key::ArrowDown => (0.0, step),
         egui::Key::Enter => return enter_text_box(app),
+        egui::Key::Escape if wordcraft_engine::cmd::canvas::selected_member(&app.session).is_some() => {
+            return app.run("select.member", json!({"index": null})).is_ok();
+        }
         _ => return false,
     };
     // Inline objects move with the text: arrows move the caret as usual.

@@ -1472,3 +1472,91 @@ fn only_ink_members_pin_a_group() {
     }
     assert!(!holds_ink(&group), "a group of charts is not pinned");
 }
+
+/// Fork: two shapes grouped, as the documents' title banners are.
+fn grouped_pair(s: &mut Session) -> Pos {
+    s.run("document.setText", &json!({"text": "one\ntwo\nthree\nfour"})).unwrap();
+    s.sel = Selection::caret(s.doc.start_of(StoryRef::Body));
+    s.run("insert.shape", &json!({"kind": "rectangle", "width": 100, "height": 50})).unwrap();
+    s.run("arrange.bounds", &json!({"page": 0, "x": 100, "y": 150})).unwrap();
+    s.run("select.collapse", &json!({"end": true})).unwrap();
+    s.run("insert.shape", &json!({"kind": "ellipse", "width": 60, "height": 40})).unwrap();
+    s.run("arrange.bounds", &json!({"page": 0, "x": 300, "y": 200})).unwrap();
+    s.run("select.addObject", &json!({"index": 0})).unwrap();
+    let g = s.run("arrange.group", &json!({})).unwrap();
+    serde_json::from_value(g["pos"].clone()).unwrap()
+}
+
+fn member_frames(s: &mut Session, pos: &Pos) -> Vec<[f32; 4]> {
+    let [x, y, w, h] = rect_of(s, pos);
+    s.doc.para_at(pos).and_then(|p| p.object_at(pos.off)).unwrap().group_rects(x, y, w, h).into_iter().map(|(r, _)| r).collect()
+}
+
+/// Fork: a member of a plain group is picked on its own, moved, given text and deleted, as in
+/// Word; the group's frame follows its members and each step undoes.
+#[test]
+fn a_group_member_is_moved_typed_in_and_deleted_on_its_own() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let pos = grouped_pair(&mut s);
+    s.run("select.member", &json!({"index": 1})).unwrap();
+    s.run("arrange.bounds", &json!({"page": 0, "x": 400, "y": 120})).unwrap();
+    let m = member_frames(&mut s, &pos);
+    assert!(near(m[0], [100.0, 150.0, 100.0, 50.0]) && near(m[1], [400.0, 120.0, 60.0, 40.0]), "{m:?}");
+    assert!(near(rect_of(&mut s, &pos), [100.0, 120.0, 360.0, 80.0]), "{:?}", rect_of(&mut s, &pos));
+    assert!(crate::cmd::canvas::selected_member(&s).is_some(), "still picked");
+    s.run("arrange.nudge", &json!({"dx": -10, "dy": 5})).unwrap();
+    let m = member_frames(&mut s, &pos);
+    assert!(near(m[0], [100.0, 150.0, 100.0, 50.0]) && near(m[1], [390.0, 125.0, 60.0, 40.0]), "{m:?}");
+
+    // Add Text types into the member.
+    let id = s.run("shape.addText", &json!({})).unwrap()["story"].as_u64().unwrap() as u32;
+    s.run("text.insert", &json!({"text": "Inside"})).unwrap();
+    assert_eq!(s.doc.plain_text(StoryRef::Part(id)).trim(), "Inside");
+    assert!(s.layout().hit(0, 420.0, 145.0, StoryRef::Part(id)).is_some(), "the member's text is laid out");
+
+    // Delete the picked member alone; deleting the last one takes the group.
+    let end = Pos { off: pos.off + 3, ..pos.clone() };
+    s.run("select.range", &json!({"anchor": pos, "focus": end})).unwrap();
+    s.run("select.member", &json!({"index": 0})).unwrap();
+    s.run("text.delete", &json!({})).unwrap();
+    assert_eq!(member_frames(&mut s, &pos).len(), 1);
+    s.run("select.range", &json!({"anchor": pos, "focus": end})).unwrap();
+    s.run("select.member", &json!({"index": 0})).unwrap();
+    s.run("text.delete", &json!({})).unwrap();
+    assert!(all_objects(&s).is_empty(), "no empty group left behind");
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(all_objects(&s).len(), 1);
+}
+
+/// Fork: with a member picked, Ungroup still ungroups the group.
+#[test]
+fn ungroup_works_with_a_member_picked() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    grouped_pair(&mut s);
+    s.run("select.member", &json!({"index": 0})).unwrap();
+    s.run("arrange.ungroup", &json!({})).unwrap();
+    assert_eq!(all_objects(&s).len(), 2);
+}
+
+/// Fork: a picture or shape anchored in a table cell moves, nudges and groups, as in Word.
+#[test]
+fn objects_in_a_table_cell_move_and_group() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    s.run("insert.table", &json!({"rows": 1, "cols": 2})).unwrap();
+    s.run("insert.shape", &json!({"kind": "rectangle", "width": 40, "height": 30})).unwrap();
+    let first = selected(&s).unwrap().0;
+    assert!(first.path.depth() > 0, "in a cell: {first:?}");
+    s.run("arrange.wrap", &json!({"wrap": "inFrontOfText"})).unwrap();
+    s.run("arrange.bounds", &json!({"page": 0, "x": 200, "y": 200})).unwrap();
+    assert!(near(rect_of(&mut s, &first), [200.0, 200.0, 40.0, 30.0]), "{:?}", rect_of(&mut s, &first));
+    s.run("arrange.nudge", &json!({"dx": 6, "dy": 4})).unwrap();
+    assert!(near(rect_of(&mut s, &first), [206.0, 204.0, 40.0, 30.0]), "{:?}", rect_of(&mut s, &first));
+    s.run("select.collapse", &json!({"end": true})).unwrap();
+    s.run("insert.shape", &json!({"kind": "ellipse", "width": 20, "height": 20})).unwrap();
+    s.run("arrange.wrap", &json!({"wrap": "inFrontOfText"})).unwrap();
+    s.run("arrange.bounds", &json!({"page": 0, "x": 300, "y": 250})).unwrap();
+    s.run("select.addObject", &json!({"pos": first})).unwrap();
+    let g = s.run("arrange.group", &json!({})).unwrap();
+    let pos: Pos = serde_json::from_value(g["pos"].clone()).unwrap();
+    assert!(near(rect_of(&mut s, &pos), [206.0, 204.0, 114.0, 66.0]), "{:?}", rect_of(&mut s, &pos));
+}

@@ -50,7 +50,7 @@ fn text_target(v: &Value, obj: &InlineObject) -> Result<Option<Pos>, CmdError> {
 /// story (a table cell there too), not inside a field's code or such (it's clamped to a
 /// character).
 fn landing(s: &Session, pos: &Pos, to: &Pos) -> Result<Pos, CmdError> {
-    if pos.path.depth() > 0 || !movable_story(s, pos.story) {
+    if !movable_story(s, pos.story) {
         return Err(CmdError::Disabled("only objects in the body text, headers and footers can be moved".into()));
     }
     if to.story != pos.story || s.doc.para_at(to).is_none() {
@@ -132,8 +132,23 @@ pub(super) fn copy_to(s: &mut Session, v: &Value) -> CmdResult {
 /// same-page move (a resize, a nudge) places once, and a drop that still won't stay keeps its
 /// last place rather than failing.
 pub(super) fn move_object(s: &mut Session, pos: Pos, page: Option<u64>, x: f32, y: f32, (w, h): (f32, f32)) -> Result<Pos, CmdError> {
-    let cur = s.layout().object(&pos, s.page_hint).ok_or_else(|| CmdError::Failed("the object isn't laid out".into()))?.page;
+    let hit = s.layout().object(&pos, s.page_hint).ok_or_else(|| CmdError::Failed("the object isn't laid out".into()))?;
+    let cur = hit.page;
     let target = page.map_or(cur, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    // Fork: an object in a table cell stays anchored in its cell and is offset from there.
+    if pos.path.depth() > 0 {
+        if target != cur || !movable_story(s, pos.story) {
+            return Err(CmdError::Disabled("an object in a table can't be moved to another page: cut and paste it".into()));
+        }
+        edit_float(s, &pos, |f| {
+            shift_float(f, &hit, x, y);
+            if f.wrap == Wrap::Inline {
+                f.wrap = Wrap::InFrontOfText;
+            }
+        })?;
+        s.touch();
+        return Ok(pos);
+    }
     let tries = if target == cur { 1 } else { 3 };
     let mut at = pos;
     for _ in 0..tries {
@@ -144,6 +159,28 @@ pub(super) fn move_object(s: &mut Session, pos: Pos, page: Option<u64>, x: f32, 
         }
     }
     Ok(at)
+}
+
+/// Change `float` so the object laid out at `hit` has its top-left at page (x, y), keeping its
+/// anchor: offsets move by the difference; an aligned or In Line with Text one becomes an offset
+/// from its column / paragraph.
+pub(crate) fn shift_float(f: &mut Float, hit: &wordcraft_layout::hit::ObjectHit, x: f32, y: f32) {
+    use wordcraft_doc::para::Anchor;
+    let finite = |v: f32| if v.is_finite() { v.clamp(-MAX_OFFSET, MAX_OFFSET) } else { 0.0 };
+    if f.h_align.is_some() || f.wrap == Wrap::Inline {
+        f.h_align = None;
+        f.h_rel = Anchor::Column;
+        f.x = finite(x - hit.origin.x);
+    } else {
+        f.x = finite(f.x + x - hit.rect.x);
+    }
+    if f.v_align.is_some() || f.wrap == Wrap::Inline {
+        f.v_align = None;
+        f.v_rel = Anchor::Paragraph;
+        f.y = finite(y - hit.origin.y);
+    } else {
+        f.y = finite(f.y + y - hit.rect.y);
+    }
 }
 
 /// [`move_object`]'s one placement: move the object's character to the anchor under (x, y) on

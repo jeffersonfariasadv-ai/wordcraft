@@ -18,6 +18,11 @@ impl Session {
         self.go_back_step = 0;
     }
 
+    /// Fork: where the body text was last edited, for the Navigation pane to mark its heading.
+    pub fn last_body_edit(&self) -> Option<Pos> {
+        self.edit_marks.iter().rev().find(|p| p.story == StoryRef::Body).map(|p| self.doc.clamp(p))
+    }
+
     /// Go Back (Shift+F5): the next of the last edit places, most recent first, cycling; a place
     /// the caret is already at is skipped. `None` before any edit.
     pub fn go_back(&mut self) -> Option<Pos> {

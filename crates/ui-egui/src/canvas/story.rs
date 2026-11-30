@@ -15,7 +15,7 @@ pub(crate) fn part_kind(app: &WordApp, s: StoryRef) -> Option<PartKind> {
 /// The story a text box's story sits in (where the box is), when the caret is in a text box.
 pub(crate) fn text_box_host(app: &WordApp, layout: &DocLayout) -> Option<StoryRef> {
     match app.session.sel.focus.story {
-        StoryRef::Part(id) if in_text_box(app) => layout.text_box(id, app.session.page_hint).map(|o| o.story),
+        StoryRef::Part(id) if in_text_box(app) => crate::objects::text_box_hit(app, layout, id).map(|o| o.story),
         _ => None,
     }
 }

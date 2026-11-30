@@ -9,9 +9,12 @@
 //! A member can be picked on its own (#2637, `select.member`; a click on it does this): Shape
 //! Format, Size, Rotate, Alt Text, Delete, Cut and Copy then act on that member, and Move or
 //! Resize and Nudge move it inside the canvas. The canvas stays the selection in the text.
+//!
+//! Fork: the members of a plain group are picked the same way, as in Word. A plain group's frame
+//! then follows its members ([`refit`]).
 
 use serde_json::{Value, json};
-use wordcraft_doc::para::{CanvasStyle, Float, GroupChild, InlineObject, MAX_GROUP_CHILDREN};
+use wordcraft_doc::para::{CanvasStyle, Float, GroupChild, InlineObject, MAX_GROUP_CHILDREN, Wrap};
 use wordcraft_doc::{PartKind, Pos, StoryRef};
 
 use super::objects::object_selection;
@@ -29,8 +32,8 @@ pub struct CanvasMember {
 /// The canvas member picked on its own: the canvas's position, the member's index and the member.
 pub fn selected_member(s: &Session) -> Option<(Pos, usize, &InlineObject)> {
     let m = s.member.as_ref().filter(|m| m.sel == s.sel)?;
-    let (pos, canvas) = selected_canvas(s)?;
-    let InlineObject::Group { children, .. } = canvas else { return None };
+    let (pos, group) = selected_group(s)?;
+    let InlineObject::Group { children, .. } = group else { return None };
     let c = children.get(m.index).filter(|c| pickable(c))?;
     Some((pos, m.index, &c.obj))
 }
@@ -50,6 +53,15 @@ const FIT_MARGIN: f32 = 0.0;
 
 fn has_canvas(s: &Session) -> Option<&'static str> {
     if selected_canvas(s).is_some() { None } else { Some("select a drawing canvas first") }
+}
+
+/// The selected group, a Drawing Canvas or a plain one: its position and the group.
+pub fn selected_group(s: &Session) -> Option<(Pos, &InlineObject)> {
+    object_selection(s).filter(|(_, o)| matches!(o, InlineObject::Group { .. }))
+}
+
+fn has_group_selected(s: &Session) -> Option<&'static str> {
+    if selected_group(s).is_some() { None } else { Some("select a group first") }
 }
 
 /// The selected Drawing Canvas: its position and the canvas.
@@ -75,8 +87,8 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"factor": number (0.1–10)}  (scales the frame and every member together)"#)
             .when(has_canvas),
         CommandSpec::new("select.member", "Select Canvas Member", "Shape Format › Drawing Canvas", select_member)
-            .params(r#"{"index": n | null}  (picks member `index` of the selected drawing canvas on its own: Shape Format, Size, Rotate, Alt Text, Delete, Cut and Copy then act on it, and Move or Resize and Nudge move it inside the canvas; null: the canvas itself again)"#)
-            .when(has_canvas)
+            .params(r#"{"index": n | null}  (picks member `index` of the selected group or drawing canvas on its own: Shape Format, Size, Rotate, Alt Text, Delete, Cut and Copy then act on it, and Move or Resize and Nudge move it inside the canvas; null: the canvas itself again)"#)
+            .when(has_group_selected)
             .pure(),
         CommandSpec::new("canvas.member", "Canvas Member", "Shape Format › Drawing Canvas", member)
             .params(r#"{"index": n, "x"?: pt, "y"?: pt, "width"?: pt, "height"?: pt, "delete"?: bool}  (moves, resizes or removes member `index` of the selected canvas; x/y from the canvas's top-left; with no change, returns the members)"#)
@@ -262,10 +274,10 @@ fn member(s: &mut Session, v: &Value) -> CmdResult {
     result(&o)
 }
 
-/// `select.member`: pick a member of the selected canvas on its own, or (`null`) the canvas again.
+/// `select.member`: pick a member of the selected group on its own, or (`null`) the group again.
 fn select_member(s: &mut Session, v: &Value) -> CmdResult {
-    let Some((_, InlineObject::Group { children, .. })) = selected_canvas(s) else {
-        return Err(CmdError::Disabled("select a drawing canvas first".into()));
+    let Some((_, InlineObject::Group { children, .. })) = selected_group(s) else {
+        return Err(CmdError::Disabled("select a group first".into()));
     };
     let index = match v.get("index") {
         None | Some(Value::Null) => None,
@@ -319,7 +331,7 @@ fn copy_member(s: &mut Session, pos: &Pos, index: usize) -> CmdResult {
     for b in &mut f.blocks {
         let wordcraft_doc::Block::Para(p) = b else { continue };
         for o in &mut p.objects {
-            if let InlineObject::Group { children, canvas: Some(_), .. } = o
+            if let InlineObject::Group { children, .. } = o
                 && let Some(c) = children.get(index)
             {
                 *o = c.obj.clone();
@@ -336,14 +348,32 @@ fn copy_member(s: &mut Session, pos: &Pos, index: usize) -> CmdResult {
     Ok(super::edit::copy_result(s))
 }
 
-/// Take member `index` out of the canvas at `pos`; the canvas stays selected.
+/// Change the members of the group at `pos`, a canvas or a plain one.
+fn edit_group(s: &mut Session, pos: &Pos, f: impl FnOnce(&mut Vec<GroupChild>)) -> Result<InlineObject, CmdError> {
+    let para = s.doc.para_mut(pos.story, &pos.path)?;
+    let o = para.object_at_mut(pos.off).ok_or_else(|| CmdError::Failed("object vanished".into()))?;
+    let InlineObject::Group { children, .. } = o else { return Err(CmdError::Disabled("select a group first".into())) };
+    f(children);
+    let o = o.clone();
+    para.touch();
+    s.touch();
+    Ok(o)
+}
+
+/// Take member `index` out of the group at `pos`; the group stays selected. A plain group left
+/// with no members goes too (a canvas stays, empty).
 fn remove_member(s: &mut Session, pos: &Pos, index: usize) -> Result<(), CmdError> {
-    edit_canvas(s, pos, |_, _, children| {
+    let o = edit_group(s, pos, |children| {
         if index < children.len() {
             children.remove(index);
         }
     })?;
     s.member = None;
+    if matches!(&o, InlineObject::Group { children, canvas: None, .. } if children.is_empty()) {
+        s.doc.delete_range(pos, &Pos { off: pos.off + wordcraft_doc::para::OBJ.len_utf8(), ..pos.clone() })?;
+        s.sel = Selection::caret(s.doc.clamp(pos));
+        s.touch();
+    }
     Ok(())
 }
 
@@ -391,19 +421,49 @@ pub(crate) fn member_nudge(s: &mut Session, dx: f32, dy: f32) -> Option<CmdResul
 /// Change member `index` of the canvas at `pos`: `f` gets the canvas's frame on the page, the
 /// scale of its members' space and the member.
 fn edit_member(s: &mut Session, pos: &Pos, index: usize, f: impl FnOnce(wordcraft_geom::Rect, (f32, f32), &mut GroupChild)) -> CmdResult {
-    let frame = s.layout().object(pos, s.page_hint).ok_or_else(|| CmdError::Failed("the drawing canvas isn't laid out".into()))?.rect;
-    let canvas =
-        s.doc.para_at(pos).and_then(|p| p.object_at(pos.off)).cloned().ok_or_else(|| CmdError::Failed("the drawing canvas vanished".into()))?;
-    let scale = canvas.group_scale(frame.w, frame.h);
+    let hit = s.layout().object(pos, s.page_hint).ok_or_else(|| CmdError::Failed("the group isn't laid out".into()))?;
+    let frame = hit.rect;
+    let group = s.doc.para_at(pos).and_then(|p| p.object_at(pos.off)).cloned().ok_or_else(|| CmdError::Failed("the group vanished".into()))?;
+    let scale = group.group_scale(frame.w, frame.h);
     let mut f = Some(f);
-    let canvas = edit_canvas(s, pos, |_, _, children| {
+    let mut group = edit_group(s, pos, |children| {
         if let (Some(c), Some(f)) = (children.get_mut(index), f.take()) {
             f(frame, scale, c);
         }
     })?;
-    let InlineObject::Group { children, .. } = &canvas else { return result(&canvas) };
+    if !group.is_canvas() {
+        group = refit(s, pos, &hit, scale)?;
+    }
+    let InlineObject::Group { children, .. } = &group else { return result(&group) };
     let member = children.get(index).map(|c| serde_json::to_value(&c.obj).unwrap_or(Value::Null)).unwrap_or(Value::Null);
     Ok(json!({"object": member, "pos": super::pos_json(pos), "member": index}))
+}
+
+/// A plain group has no frame of its own to see: after a member moves or changes size, the frame
+/// is made to hold the members again, each staying where it is on the page.
+fn refit(s: &mut Session, pos: &Pos, hit: &wordcraft_layout::hit::ObjectHit, (sx, sy): (f32, f32)) -> Result<InlineObject, CmdError> {
+    let para = s.doc.para_mut(pos.story, &pos.path)?;
+    let o = para.object_at_mut(pos.off).ok_or_else(|| CmdError::Failed("object vanished".into()))?;
+    if let InlineObject::Group { w, h, ch_w, ch_h, children, float, canvas: None } = o
+        && let Some([x0, y0, x1, y1]) = bounds(children)
+        && [x0, y0, x1 - *ch_w, y1 - *ch_h].iter().any(|d| d.abs() > 0.01)
+    {
+        for c in children.iter_mut() {
+            c.x -= x0;
+            c.y -= y0;
+        }
+        *ch_w = (x1 - x0).clamp(1.0, MAX_SIDE);
+        *ch_h = (y1 - y0).clamp(1.0, MAX_SIDE);
+        *w = (*ch_w * sx).clamp(1.0, MAX_SIDE);
+        *h = (*ch_h * sy).clamp(1.0, MAX_SIDE);
+        if float.wrap != Wrap::Inline {
+            super::objects::shift_float(float, hit, hit.rect.x + x0 * sx, hit.rect.y + y0 * sy);
+        }
+    }
+    let o = o.clone();
+    para.touch();
+    s.touch();
+    Ok(o)
 }
 
 /// Change the picked member's own object (Shape Format, Size, Rotate, Alt Text) when `pos` is its
@@ -411,7 +471,7 @@ fn edit_member(s: &mut Session, pos: &Pos, index: usize, f: impl FnOnce(wordcraf
 pub(crate) fn edit_member_object(s: &mut Session, pos: &Pos, f: impl Fn(&mut InlineObject)) -> Option<Result<InlineObject, CmdError>> {
     let (at, index, _) = selected_member(s).filter(|(at, ..)| at == pos)?;
     let mut out = None;
-    let r = edit_canvas(s, &at, |_, _, children| {
+    let r = edit_group(s, &at, |children| {
         if let Some(c) = children.get_mut(index) {
             f(&mut c.obj);
             out = Some(c.obj.clone());

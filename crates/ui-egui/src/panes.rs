@@ -229,7 +229,7 @@ mod navigation_tests {
                 let result = egui::Panel::left("navigation_test")
                     .default_size(width)
                     .resizable(true)
-                    .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| nav_heading(ui, level, text, true, None).1).inner);
+                    .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| nav_heading(ui, level, text, true, None, Default::default()).1).inner);
                 panel_rect = result.response.rect;
                 heading_rect = result.inner.rect;
             });
@@ -268,7 +268,9 @@ mod navigation_tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0));
             let mut panel_left = 0.0;
             let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                let result = egui::Panel::left("navigation_test").default_size(260.0).show(ui, |ui| nav_heading(ui, level, "Kilns", false, None));
+                let result = egui::Panel::left("navigation_test")
+                    .default_size(260.0)
+                    .show(ui, |ui| nav_heading(ui, level, "Kilns", false, None, Default::default()));
                 panel_left = result.response.rect.min.x;
             });
             let x = output

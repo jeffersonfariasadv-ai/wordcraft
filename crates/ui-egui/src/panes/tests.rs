@@ -468,3 +468,30 @@ fn a_long_comment_card_keeps_its_buttons_and_the_next_card_in_view() {
     assert_eq!(go_to.len(), 2, "one Go to button per card");
     assert!(go_to.iter().all(|r| r.max.y < 900.0), "both cards' buttons are in view: {go_to:?}");
 }
+
+/// Fork: the Navigation pane shows each heading in its own colour, following changes, and marks
+/// the heading last edited under, also after the caret goes elsewhere.
+#[test]
+fn navigation_marks_the_last_edited_heading_and_shows_heading_colours() {
+    use wordcraft_doc::props::Rgb;
+    let mut app = crate::WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+    app.run("document.setText", serde_json::json!({"text": "First\nbody\nSecond\nmore"})).unwrap();
+    for block in [0, 2] {
+        app.run("caret.set", serde_json::json!({"pos": wordcraft_doc::Pos::body(block, 0)})).unwrap();
+        app.run("para.style", serde_json::json!({"style": "Heading 1"})).unwrap();
+    }
+    app.run("caret.set", serde_json::json!({"pos": wordcraft_doc::Pos::body(3, 0)})).unwrap();
+    app.run("text.insert", serde_json::json!({"text": "x"})).unwrap();
+    app.run("caret.docStart", serde_json::json!({})).unwrap();
+    let edit = app.session.last_body_edit().unwrap();
+    let items = super::nav::nav_headings(&app.session.doc);
+    assert_eq!(items.iter().rposition(|(p, ..)| *p <= edit.path), Some(1), "edited under the second heading");
+
+    app.run("select.range", serde_json::json!({"anchor": wordcraft_doc::Pos::body(0, 0), "focus": wordcraft_doc::Pos::body(0, 5)})).unwrap();
+    app.run("format.color", serde_json::json!({"color": "FF0000"})).unwrap();
+    assert_eq!(super::nav::heading_color(&app.session.doc, &items[0].0), Some(Rgb(0xFF, 0, 0)));
+    app.run("format.color", serde_json::json!({"color": "00B050"})).unwrap();
+    assert_eq!(super::nav::heading_color(&app.session.doc, &items[0].0), Some(Rgb(0, 0xB0, 0x50)), "follows a new colour");
+    app.run("format.color", serde_json::json!({"color": "000000"})).unwrap();
+    assert_eq!(super::nav::heading_color(&app.session.doc, &items[0].0), None, "black keeps the pane's text colour");
+}

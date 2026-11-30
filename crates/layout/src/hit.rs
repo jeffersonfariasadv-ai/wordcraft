@@ -250,6 +250,11 @@ fn story_items(page: &Page, story: StoryRef) -> Box<dyn Iterator<Item = &Placed>
     }
 }
 
+/// Whether body text itself covers (x, y): a line with something on it, under the point.
+fn glyphs_at(p: &Page, x: f32, y: f32) -> bool {
+    page_lines(p, StoryRef::Body).iter().any(|l| y >= l.top && y <= l.bottom && x >= l.left - 2.0 && x <= l.right + 2.0 && l.right > l.left + 1.0)
+}
+
 /// Whether header/footer part `id` has text near (x, y) on the page (its header or footer
 /// lines). Used so an object behind the header text is only grabbed where there's no text,
 /// mirroring `text_at` for the body.
@@ -468,6 +473,9 @@ impl DocLayout {
             StoryRef::Body => text_at(p, page, x, y).is_some(),
             StoryRef::Part(id) => hf_text_at(p, id, x, y),
         };
+        // Fork: an object behind the text is grabbed wherever no body text is drawn, also beside
+        // a short line or over an empty one (where `text_at` still places the caret).
+        let text_here = text_here && (story != StoryRef::Body || glyphs_at(p, x, y));
         // Inside a text box is its text: a press there grabs nothing, not an object under the box
         // (a form scanned as a picture, with text boxes laid over it to fill in). The same holds
         // among the objects behind the text.

@@ -273,6 +273,7 @@ impl WordApp {
             animations: _,
             legacy_dark: _,
             nav_tab: _,
+            nav_last_edited: _,
             display_server: _,
             status_count: _,
             nav_pane: _,

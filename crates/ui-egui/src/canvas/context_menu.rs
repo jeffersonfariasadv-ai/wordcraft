@@ -158,6 +158,12 @@ pub(super) fn context_menu(app: &mut WordApp, ui: &mut Ui) {
     if object {
         ui.menu_button(tl!("Wrap Text"), |ui| crate::ribbon::wrap_text_items(ui, app));
     }
+    // Fork: Group and Ungroup on the menu itself, as in Word.
+    for (label, id) in [("Group", "arrange.group"), ("Ungroup", "arrange.ungroup")] {
+        if object && crate::widgets::enabled(app, id) {
+            item(ui, app, label, id, json!({}));
+        }
+    }
     if crate::widgets::enabled(app, "shape.addText") {
         item(ui, app, "Add Text", "shape.addText", json!({}));
     }

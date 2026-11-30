@@ -74,9 +74,10 @@ pub(super) fn holds_ink(o: &InlineObject) -> bool {
 }
 
 pub(super) fn has_group(s: &Session) -> Option<&'static str> {
-    match selected(s) {
+    // The group itself, also while one of its members is picked.
+    match object_selection(s) {
         Some((_, o)) if o.is_canvas() => Some("a drawing canvas can't be ungrouped"),
-        Some((_, o)) if holds_ink(&o) => Some(INK_GROUP),
+        Some((_, o)) if holds_ink(o) => Some(INK_GROUP),
         Some((_, InlineObject::Group { .. })) => None,
         _ => Some("select a group first"),
     }

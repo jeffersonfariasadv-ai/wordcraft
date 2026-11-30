@@ -181,10 +181,6 @@ pub(super) fn add_text(s: &mut Session, _: &Value) -> CmdResult {
     if kind.is_open() {
         return Err(CmdError::Disabled("lines and connectors don't hold text".into()));
     }
-    // The shape itself, not a member of a Drawing Canvas or group.
-    if !matches!(s.doc.para_at(&pos).and_then(|q| q.object_at(pos.off)), Some(InlineObject::Shape { .. })) {
-        return Err(CmdError::Disabled("select a single shape first".into()));
-    }
     let id = match story.filter(|id| is_text_box(s, *id)) {
         Some(id) => id,
         None => {
