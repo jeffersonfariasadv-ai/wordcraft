@@ -509,6 +509,9 @@ fn choices(ui: &mut egui::Ui, app: &mut WordApp, t: &Tokens) {
     ui.add_space(6.0);
 }
 
+/// The tallest the message box grows before it scrolls, points.
+const INPUT_HEIGHT: f32 = 200.0;
+
 /// The text box with its send (or stop) button.
 fn composer(ui: &mut egui::Ui, app: &mut WordApp, t: &Tokens, act: &mut Act) {
     choices(ui, app, t);
@@ -522,15 +525,20 @@ fn composer(ui: &mut egui::Ui, app: &mut WordApp, t: &Tokens, act: &mut Act) {
     }
     let stroke = Stroke::new(1.0, if focused { ORANGE } else { t.input_border });
     egui::Frame::NONE.fill(t.input).stroke(stroke).corner_radius(12).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
-        let edit = ui.add(
-            TextEdit::multiline(&mut app.claude.input)
-                .id(id)
-                .frame(egui::Frame::NONE)
-                .desired_rows(2)
-                .desired_width(f32::INFINITY)
-                .font(regular(13.0))
-                .hint_text("Peça ao Claude para alterar o documento…"),
-        );
+        // A long request scrolls inside the box: grown to fit it, the box covered the whole panel
+        // and the text could not be read.
+        let edit = ScrollArea::vertical().id_salt("claude-input-scroll").max_height(INPUT_HEIGHT).show(ui, |ui| {
+            ui.add(
+                TextEdit::multiline(&mut app.claude.input)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .font(regular(13.0))
+                    .hint_text("Peça ao Claude para alterar o documento…"),
+            )
+        });
+        let edit = edit.inner;
         if app.claude.focus_input {
             edit.request_focus();
             app.claude.focus_input = false;
@@ -1126,6 +1134,33 @@ mod tests {
             let width = panel_open(vec![Line::Claude(text.clone()), Line::You(text.clone()), Line::Note(text)]);
             assert!((width - short).abs() < 1.0, "a long message moved the panel: the page is {width} wide, {short} with a short one");
         }
+    }
+
+    /// A long request stays in a box that scrolls, with the choices and Send still in place.
+    #[test]
+    fn a_long_request_scrolls_inside_the_message_box() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = WordApp::new(wordcraft_engine::Session::new(wordcraft_engine::sample::sample_document()), Default::default());
+        app.claude.open = true;
+        app.claude.input = "Crie os pedidos de cada tópico da petição.
+
+"
+        .repeat(60);
+        let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        for _ in 0..12 {
+            h.step();
+        }
+        let send = h.get_by_label("Enviar").rect();
+        let model = h.get_by_label("Modelo").rect();
+        assert!(send.max.y <= 900.0, "Send is on screen: {send:?}");
+        assert!(model.min.y > 450.0, "the box leaves the conversation its room: {model:?}");
     }
 
     #[test]
